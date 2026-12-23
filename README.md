@@ -154,6 +154,10 @@ $ py -m comphunter bom "STM32F103C8T6,100`nAMS1117-3.3,50`nC8734,10`nC2687451,30
 
 ## 快速开始
 
+> 🖱️ **Windows 一键体验**：克隆后在文件夹里**双击 `webui.bat`**，浏览器自动打开 `http://127.0.0.1:8765/`；改端口用 `webui.bat 9000`。
+>
+> 也可命令行：[`webui.bat`](webui.bat) 已在仓库根目录，自动检测 Python、UTF-8 显示。
+
 **环境要求**：Windows 自带的 `py`（Python 3 启动器）即可，**零第三方依赖**（只用标准库 urllib / threading / argparse）。
 
 ```powershell
@@ -200,6 +204,7 @@ Get-Content boms\清单.csv | py -m comphunter bom -
 py -m comphunter bom boms\清单.xlsx --json
 
 # Web UI（浏览器界面：检索/查询/比价/替代料/型号解析/参数/BOM(.xlsx 上传)/收藏/历史）
+webui.bat                        # Windows 一键：双击启动，浏览器自动打开
 py -m comphunter webui                # 自动打开浏览器 http://127.0.0.1:8765
 py -m comphunter webui --port 9000 --no-browser
 
