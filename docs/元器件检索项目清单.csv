@@ -1,0 +1,41 @@
+﻿方向,项目,Star,语言,一句话定位,链接
+A 多供应商比价,IntelligentElectronicComponentSearch,9,Python,多市场实时比价+最优采购单xlsx,https://github.com/MarvinTechLab/IntelligentElectronicComponentSearch
+A 多供应商比价,PartScout,6,C#/.NET+React,Docker Web 多供应商搜索比价(库存/阶梯价/MOQ/生命周期/datasheet),https://github.com/devzwf/partscout
+A 多供应商比价,EEZ BOM checker,5,TypeScript/Electron,BOM 比价器：Arrow/DigiKey/Farnell/LCSC/Mouser/TME，自动选最优价，ToS合规,https://github.com/eez-open/bom_checker
+A 多供应商比价,PartFuse,4,Python/多语言,统一比价API(Mouser/DigiKey/TME) RapidAPI,https://github.com/PartFuse/partfuse-examples
+A 多供应商比价,bom-parts-sourcing,0,TypeScript/Next.js,服务端多供应商搜索(JLCPCB免key+DigiKey OAuth+Mouser),https://github.com/andrespineda/bom-parts-sourcing
+A 多供应商比价,GetComponentPrices,2,C#,Farnell/TME/Mouser/DigiKey 四家API取价,https://github.com/britofilipe7/GetComponentPrices
+A 多供应商比价,AI-Powered-Agentic-Electronics-Procurement,0,Python/Jupyter,多智能体：电路搜索→器件提取→核验→BOM→供应商比价,https://github.com/Laxmi0403/AI-Powered-Agentic-Electronics-Procurement
+B 立创/嘉立创生态,kicad-jlcpcb-tools,2206,Python,KiCad插件：JLCPCB部件库查询+LCSC料号+BOM/CPL,https://github.com/Bouni/kicad-jlcpcb-tools
+B 立创/嘉立创生态,easyeda2kicad.py,1820,Python,LCSC/EasyEDA 元件转 KiCad 库,https://github.com/uPesy/easyeda2kicad.py
+B 立创/嘉立创生态,Fabrication-Toolkit,723,Python,JLC PCB 制造插件(KiCad),https://github.com/bennymeg/Fabrication-Toolkit
+B 立创/嘉立创生态,easyeda-copilot,241,TypeScript,AI助手：自然语言原理图+LCSC目录浏览比对选件,https://github.com/biosshot/easyeda-copilot
+B 立创/嘉立创生态,seex,196,Rust,批量导出立创元件为AD/KiCad/Cadence库,https://github.com/kurveno/seex
+B 立创/嘉立创生态,LCSC3D,178,Python,按C编号下载3D模型/导出AD库,https://github.com/Travelerrrrrr/LCSC3D
+B 立创/嘉立创生态,lceda_step_downloader,164,C#,搜索LCSC并批量下载STEP 3D模型,https://github.com/seishinkouki/lceda_step_downloader
+B 立创/嘉立创生态,jlc-kicad-lib-loader,114,Python,浏览/下载JLCPCB/LCSC元件进KiCad,https://github.com/dsa-t/jlc-kicad-lib-loader
+B 立创/嘉立创生态,kicad-lcsc-manager,88,Python,KiCad插件：导入LCSC/EasyEDA符号封装3D,https://github.com/hulryung/kicad-lcsc-manager
+B 立创/嘉立创生态,npnp,77,Rust,命令行批量导出立创元件,https://github.com/kurveno/npnp
+B 立创/嘉立创生态,altium_jlcpcb_libraries,73,数据,web API自动生成JLCPCB部件Altium库,https://github.com/gsuberland/altium_jlcpcb_libraries
+B 立创/嘉立创生态,getparts,53,Python,扫码枪读供应商条码(DigiKey/Mouser/LCSC)查料,https://github.com/maholli/getparts
+B 立创/嘉立创生态,BOM1,2,Python/PySide6,中文：批量查立创+华秋库存价格回填BOM(反爬/缓存/阶梯价),https://github.com/Cao21550/BOM1
+B 立创/嘉立创生态,lcsc-cli-unofficial,0,Go,中文：立创CLI 搜料/替代比价/datasheet/BOM 带agent skill,https://github.com/Evsdrg/lcsc-cli-unofficial
+C 数据库/库存,InvenTree,8245,Python/Django,开源库存管理(供应商/价格/BOM/采购),https://github.com/inventree/InvenTree
+C 数据库/库存,Part-DB,1894,PHP/Symfony,元器件库存：Octopart/DigiKey/Farnell/LCSC/TME取数+AI抽datasheet+MCP,https://github.com/Part-DB/Part-DB-server
+C 数据库/库存,Binner,549,C#/.NET,个人库存：自动查DigiKey/Mouser/Arrow/Octopart(Nexar)/TME,https://github.com/replaysMike/Binner
+C 数据库/库存,Ki-nTree,253,Python,KiCad+InvenTree+DigiKey自动化建库,https://github.com/sparkmicro/Ki-nTree
+C 数据库/库存,inventree-part-import,91,Python,DigiKey/LCSC/Mouser导入InvenTree,https://github.com/30350n/inventree-part-import
+D AI/Agent/MCP,elec-price-hunter,3,Python,Agent skill：LCSC(中/国际)+JLCPCB+Mouser+DigiKey 中美元价/库存/参数/datasheet,https://github.com/ArtrixTech/elec-price-hunter
+D AI/Agent/MCP,fbetter-components-mcp,1,Python/Node,MCP 10工具：搜索/详情/对比/替代/可用性/BOM/询价,https://github.com/Jucani/fbetter-components-mcp
+D AI/Agent/MCP,tme-mcp,1,Python/FastMCP,TME MCP 13工具(HMAC签名),https://github.com/simon-77/tme-mcp
+D AI/Agent/MCP,mouser-search-mcp,5,Python,Mouser 搜索API的MCP Server,https://github.com/cmaurer/mouser-search-mcp
+D AI/Agent/MCP,siliconexpert-mcp-server,1,Python,SiliconExpert MCP 47工具(生命周期/交叉参考/合规),https://github.com/petervalencic/siliconexpert-mcp-server
+D AI/Agent/MCP,copper-kicad-mcp,154,Python,MCP：AI设计可下单KiCad板(含LCSC选料),https://github.com/claynicholson/copper-kicad-mcp
+D AI/Agent/MCP,heypcb-mcp,126,TypeScript,MCP：给AI一个PCB工程师,https://github.com/HeyPCB/heypcb-mcp
+D AI/Agent/MCP,easyeda-mcp-pro,100,TypeScript,EasyEDA Pro MCP：原理图/PCB/DRC/BOM sourcing,https://github.com/oaslananka/easyeda-mcp-pro
+D AI/Agent/MCP,AI-BOM-Quote,0,Python,AI报价：解析BOM→AI标准化→Mouser/DigiKey实时数据→报价(含替代料),https://github.com/happydragon111/AI-BOM-Quote
+E API/爬虫,mouser-api,41,Python,Mouser Search API Python封装,https://github.com/sparkmicro/mouser-api
+E API/爬虫,digikey-scraper,1,Python,DigiKey REST爬虫API(30+字段/阶梯价/100次每月免费),https://github.com/omkarcloud/digikey-scraper
+E API/爬虫,AgenticScraper,1,Python,Agentic爬虫方案：MPN/参数/交叉引用三模式+LLM决策,https://github.com/nirbaram/AgenticScraper
+E API/爬虫,octoparts,150,Scala,Octopart聚合后端服务,https://github.com/m3dev/octoparts
+E API/爬虫,PartsView,6,Python/Django,按文字/图片/语音搜元件(Octopart),https://github.com/parezj/PartsView

@@ -319,12 +319,18 @@ py -m comphunter part STM32F103C8T6 --sources lceda,lcsc,jlc,mouser,digikey
 
 ### 合规免责声明
 
-- 上述中国商城接口为**非官方/未公开文档接口**，仅供低频率、个人/研究用途的交互式查询；
-  请勿高频抓取、勿用于商业爬虫，使用时遵守各站点服务条款，如接口变更请以官方为准。
+- 上述中国商城接口为**非官方/未公开文档接口**，仅供低频率、个人/学习/研究用途的交互式查询；
+  请勿高频抓取、勿用于商业爬虫；使用时遵守各站点服务条款与 `robots.txt`，接口变更请以官方为准。
+- 本工具仅以普通浏览器身份读取公开数据，不绕过任何登录/验证码/反爬鉴权，不破解接口、不留后门。
+- `jlc` 数据来自 **tscircuit 社区镜像**（`jlcsearch.tscircuit.com`），非嘉立创官方接口，仅供选型参考；
+  `mouser` / `digikey` 为官方 API（需自行申请 key，见上表）。
 - 价格/库存为抓取时刻快照（每条记录含 `fetched_at`），下单前请以商城页面为准。
-- 本项目与立创商城/嘉立创/LCSC/Mouser/DigiKey 均无隶属或背书关系；数据版权归各商城所有。
-
----
+- 本项目与立创商城/嘉立创/LCSC/Mouser/DigiKey/tscircuit 等均无隶属或背书关系；
+  所有价格/库存/描述等数据版权归各商城所有，本仓库仅转发展示。
+- README 中出现的 STM32、立创商城、嘉立创、LCSC、JLCPCB、Mouser、DigiKey、tscircuit 等
+  商标与名称归各自所有者所有，仅作检索与来源标识的描述性使用。
+- 本项目代码以 [MIT License](LICENSE) 开源，许可范围仅限本仓库代码，不含任何第三方数据。
+- 违反上述限制导致的任何纠纷与损失，由使用者自行承担。---
 
 ## 架构
 
@@ -385,6 +391,6 @@ outputs/comphunter/
 
 ## 关联文档
 
-- 调研报告：[元器件检索Agent-GitHub优秀案例调研报告.md](../元器件检索Agent-GitHub优秀案例调研报告.md)
-- 案例清单：`../元器件检索项目清单.csv`
-- 参考实现源码：`work/elec-price-hunter/`（架构蓝本）、`work/lcsc-cli-unofficial/`（立创备选接口）
+- 调研报告：[docs/元器件检索Agent-GitHub优秀案例调研报告.md](docs/元器件检索Agent-GitHub优秀案例调研报告.md)（「先上 GitHub 学习优秀案例」阶段成果）
+- 案例清单：[docs/元器件检索项目清单.csv](docs/元器件检索项目清单.csv)
+- License：[LICENSE](LICENSE)（MIT，含数据/商标合规声明）｜ 安全策略：[SECURITY.md](SECURITY.md)

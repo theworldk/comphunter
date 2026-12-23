@@ -115,6 +115,7 @@ py -m comphunter history --kind search,part --limit 50  # 只看检索/查价；
 `part` 传型号时先用 lceda 精确匹配解析出 C 号，再按 C 号并行查 lceda/lcsc/jlc；配了 key 才追加 mouser/digikey。传 C 号则直接查三源。记录字段：
 `source currency tax sku mpn brand package description category stock moq multiple pack_qty pack_unit price_breaks[{qty,price}] datasheet url params lifecycle jlc_class alternates note fetched_at`。
 `null` 表示该源不提供。
+`jlc` 为 tscircuit 社区镜像的嘉立创贴片库数据（**非官方**），仅供选型参考；价格/库存为抓取快照，下单以官网为准。
 
 ## 读数字
 
