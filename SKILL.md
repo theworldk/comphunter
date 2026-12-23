@@ -11,9 +11,11 @@ description: 元器件检索与比价 Agent：按型号/关键词检索元器件
 py -m comphunter search  "<关键词/型号>" [--source lceda|lcsc|jlc|mouser|digikey] [--limit 10]
 py -m comphunter part    <C号|型号> [更多 id...] [--sources lceda,lcsc,jlc,mouser,digikey] [--qty 1,100,1000]
 py -m comphunter compare <C号|型号> [--qty 1,10,100,1000] [--force-cny] [--rate 7.2]
+py -m comphunter substitute <C号|型号> [--qty 1,10,100,1000] [--force-cny] [--rate 7.2]
+py -m comphunter resolve <厂商型号> [--qty 1,100] [--limit 8]
 py -m comphunter params  <型号/关键词> --require "CPU Core=Cortex-M3" "Number of I/O>=30" "封装=LQFP-48"
 py -m comphunter datasheet <C号|型号|PDF URL> [-o 输出目录]
-py -m comphunter bom     <BOM文件|-|内联文本> [--sources ...] [--default-qty N]
+py -m comphunter bom     <BOM文件|-|内联文本> [--sources ...] [--default-qty N] [--plan [--plan-currency CNY]]
 py -m comphunter favorite <add|rm|list|show> [id] [--note 备注] [--qty 1,100,1000]
 py -m comphunter history [--limit 20] [--kind search,part] [--clear]
 py -m comphunter webui   [--port 8765] [--no-browser]
@@ -41,9 +43,12 @@ Windows 也可以直接用 `bin\comphunter.cmd`。输出为 UTF-8，中文正常
 | 要规格参数 / 选型 | `part` → `params`（lcsc 结构化参数）；细节看 datasheet |
 | **按参数筛选选型**（"Cortex-M3、IO≥30、LQFP-48、3 个 USART"）| `params`：先用关键词取候选，再用参数表过滤 |
 | 多商城比价 | `compare`：同数量对齐、分币种给最低价 + 购买链接；`--force-cny` 按汇率折算 |
+| **找替代料**（主料缺货/太贵）| `substitute <C号|型号>`：官方替代料清单 + 跨源比价，标出各数量最低价与购买链接 |
+| **型号变体**（同一型号的 C 号全展开）| `resolve <厂商型号>`：不同包装/封装 + 同系列国产兼容料，各附封装/库存/最低价/购买链接 |
 | 数据手册 | `datasheet` 下载 PDF 到本地，再读文件 |
 | BOM 批量报价（整单多料号）| `bom`：CSV/TSV/**Excel(.xlsx)**/内联文本/stdin，逐行多源取价 + C 号自动补全精确型号 + 供应商汇总，`--json` 结构化输出 |
-| 图形化界面 | `webui`：浏览器 Tab（检索/查询/比价/参数/BOM），购买链接可点击 |
+| BOM 最优采购计划 | `bom --plan [--plan-currency CNY|USD]`：每行在首选币种内选总价最低供应商，输出采购清单 + 按供应商汇总 + 计划总价 |
+| 图形化界面 | `webui`：浏览器 Tab（检索/查询/比价/替代料/型号解析/参数/BOM/收藏/历史），购买链接可点击 |
 | 收藏常用料号 | `favorite add <C号|型号> --note 备注`；`favorite show --qty 1,1000` 并发刷新实时价 |
 | 复用检索/查价条件 | `history`：search/part/compare/params/datasheet/bom 自动记日志，`--kind` 过滤、`--clear` 清空 |
 
@@ -75,6 +80,8 @@ py -m comphunter bom boms\清单.xlsx --json                        # 文件+JSO
 
 **C 号/完整型号自动补全精确型号**：每行带 `resolved`（sku/mpn/brand/package）；文件只写 C 号（如 `C8734`）或完整型号+封装也能得到精确型号与跨源报价。**含糊型号不硬猜**：无法精确匹配时列出 `candidates` 候选（sku/mpn/brand）并提示改用 C 号，绝不悄悄替用户挑一个。同样遵循硬性规则——只报真实抓取结果，CNY/USD 不混比。
 
+**`--plan` 最优采购计划**：`bom --plan` 在 `result["plan"]` 里返回 `{prefer, lines, by_supplier, total}`——每行在**首选币种**内取总价最低的供应商（该币种无报价则回退其他币种最低），`lines[].chosen` 是选定供应商的 source/sku/currency/unit/total/buy/url，`total` 为计划总价。给用户出"去哪个商城各买什么"的采购单时用这个，比逐行罗列所有报价更直接。
+
 ### 收藏与查询历史
 
 数据存在 `~/.comphunter`（`favorites.json` 收藏 + `history.jsonl` 历史日志，追加式写入），可用环境变量 `COMPHUNTER_DATA_DIR` 改目录。所有读写失败都静默降级，绝不影响检索主流程。
@@ -93,7 +100,7 @@ py -m comphunter history --kind search,part --limit 50  # 只看检索/查价；
 
 ### Web UI
 
-`py -m comphunter webui` 启动本地服务（默认 http://127.0.0.1:8765，自动开浏览器）。七个 Tab 对应 `search/part/compare/params/bom` + **收藏 ⭐ / 历史 🕘**，全部走同一引擎；浏览器里的检索/查价/比价/参数/BOM 同样自动写查询历史。BOM Tab 支持**上传 .xlsx/.csv/.txt 文件**（或直接粘贴 Excel 复制内容），表格带"解析型号(自动补全)"列，含糊型号会高亮候选提示。收藏 Tab 可加料号（自动抓价格快照+备注）、一键并发刷新实时价、删除；历史 Tab 可过滤/清空。内部 JSON 接口 `/api/search /api/part /api/compare /api/params /api/bom /api/favorites /api/favorite/add /api/favorite/remove /api/favorites/prices /api/history /api/history/clear` 也可供脚本调用（`/api/bom` 支持 xlsx 二进制上传）。`--no-browser` 只起服务不开浏览器，`--port` 改端口。
+`py -m comphunter webui` 启动本地服务（默认 http://127.0.0.1:8765，自动开浏览器）。九个 Tab 对应 `search/part/compare/substitute/resolve/params/bom` + **收藏 ⭐ / 历史 🕘**，全部走同一引擎；浏览器里的检索/查价/比价/替代料/型号解析/参数/BOM 同样自动写查询历史。**替代料 Tab**：输入主料 C 号/型号 → 官方替代料清单 + 跨源比价 + 各数量最低价购买链接；**型号解析 Tab**：输入厂商型号 → 全部 C 号变体（封装/库存/最低价）。BOM Tab 支持**上传 .xlsx/.csv/.txt 文件**（或直接粘贴 Excel 复制内容），勾选"最优采购计划"即输出每行最低价供应商采购单；表格带"解析型号(自动补全)"列，含糊型号会高亮候选提示。收藏 Tab 可加料号（自动抓价格快照+备注）、一键并发刷新实时价、删除；历史 Tab 可过滤/清空。内部 JSON 接口 `/api/search /api/part /api/compare /api/substitute /api/resolve /api/params /api/bom /api/favorites /api/favorite/add /api/favorite/remove /api/favorites/prices /api/history /api/history/clear` 也可供脚本调用（`/api/bom` 支持 xlsx 二进制上传）。`--no-browser` 只起服务不开浏览器，`--port` 改端口。
 
 ## 数据源
 
@@ -122,4 +129,4 @@ py -m comphunter history --kind search,part --limit 50  # 只看检索/查价；
 - `SchemaError`：上游接口改版。如实上报，不要用猜的数字硬凑。
 - `check` 任一源失败会非零退出；结果可疑时先跑 `check`。
 - 这些是非官方接口，仅供低频率交互使用；**不要循环抓取成千上万个料号**，注意限速与对方站点条款。
-- MCP 方式：`py -m comphunter mcp`（stdio JSON-RPC）。检索/查价/BOM 类工具自动写日志；共 12 个工具：search_components / get_component / compare_prices / search_by_params / get_datasheet / check_sources / favorite_add / favorite_list / favorite_remove / favorite_prices / history / quote_bom。
+- MCP 方式：`py -m comphunter mcp`（stdio JSON-RPC）。检索/查价/BOM 类工具自动写日志；共 14 个工具：search_components / get_component / compare_prices / find_substitutes / resolve_variants / search_by_params / get_datasheet / check_sources / favorite_add / favorite_list / favorite_remove / favorite_prices / history / quote_bom。

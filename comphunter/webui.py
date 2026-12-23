@@ -1,8 +1,8 @@
 ﻿"""comphunter Web UI：零依赖（stdlib http.server）中文单页界面。
 
-功能 Tab：检索 / 料号查询 / 价格比对 / 参数检索 / BOM 批量报价。
-数据接口：/api/search /api/part /api/compare /api/params /api/bom
-复用 CLI 共享引擎（resolve_part / by_params / compare / quote_bom）。
+功能 Tab：检索 / 料号查询 / 价格比对 / 替代料 / 型号解析 / 参数检索 / BOM 批量报价。
+数据接口：/api/search /api/part /api/compare /api/substitute /api/resolve /api/params /api/bom
+复用 CLI 共享引擎（resolve_part / by_params / compare / substitute_all / resolve_variants / quote_bom）。
 
 启动：py -m comphunter webui [--port 8765] [--no-browser]
 """
@@ -20,10 +20,10 @@ from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import store
-from .cli import DEFAULTS, resolve_part
+from .cli import DEFAULTS, resolve_part, substitute_all, resolve_variants
 from .compare import DEFAULT_USD_CNY, compare
 from .search import by_params, search as search_all
-from .bom import parse_bom, parse_xlsx, quote_bom, rows_from_input
+from .bom import build_plan, parse_bom, parse_xlsx, quote_bom, rows_from_input
 
 PAGE = None
 
@@ -74,6 +74,32 @@ def _api_compare(q: dict) -> dict:
     return result
 
 
+def _api_substitute(q: dict) -> dict:
+    ident = (q.get("id") or "").strip()
+    if not ident:
+        return {"error": "id 必填（C 号或型号）"}
+    qtys = [int(x) for x in re_split_int(q.get("qty"))] or [1, 10, 100, 1000]
+    force = (q.get("force_cny") or "").lower() in ("1", "true", "yes", "on")
+    rate = q.get("rate")
+    try:
+        rate = float(rate) if rate not in (None, "") else None
+    except (TypeError, ValueError):
+        rate = None
+    _record("substitute", ident, {"qty": ",".join(str(x) for x in qtys),
+                                   "force_cny": force})
+    return substitute_all(ident, None, qtys, rate, force)
+
+
+def _api_resolve(q: dict) -> dict:
+    mpn = (q.get("mpn") or q.get("id") or "").strip()
+    if not mpn:
+        return {"error": "mpn 必填（厂商型号）"}
+    limit = min(int(q.get("limit") or 8), 30)
+    qtys = [int(x) for x in re_split_int(q.get("qty"))]
+    _record("resolve", mpn, {"limit": limit})
+    return resolve_variants(mpn, None, qtys, limit)
+
+
 def _api_params(q: dict) -> dict:
     kw = (q.get("q") or "").strip()
     require = (q.get("require") or "").strip()
@@ -97,6 +123,8 @@ def _api_params(q: dict) -> dict:
 def _api_bom(q: dict, raw_body: bytes = b"") -> dict:
     empty = {"error": "empty", "summary": {"lines": 0, "by_supplier": [], "by_currency_best": []},
              "rows": [], "errors": {}}
+    plan = (q.get("plan") or "").lower() in ("1", "true", "yes", "on")
+    plan_cur = (q.get("plan_currency") or "CNY").strip().upper() or "CNY"
     if raw_body and raw_body[:4] == b"PK\x03\x04":     # xlsx 二进制
         try:
             rows = parse_xlsx(raw_body)
@@ -107,6 +135,8 @@ def _api_bom(q: dict, raw_body: bytes = b"") -> dict:
             return empty
         _record("bom", rows[0].get("ident") or "", {"lines": len(rows), "fmt": "xlsx"})
         result = quote_bom(rows)
+        if plan:
+            result["plan"] = build_plan(result, prefer=plan_cur)
         result["_input_rows"] = len(rows)
         result["_fmt"] = "xlsx"
         return result
@@ -119,8 +149,11 @@ def _api_bom(q: dict, raw_body: bytes = b"") -> dict:
     if not rows:
         empty["error"] = "no rows"
         return empty
-    _record("bom", rows[0].get("ident") or "", {"lines": len(rows)})
+    _record("bom", rows[0].get("ident") or "", {"lines": len(rows),
+                                                 "plan": plan})
     result = quote_bom(rows)
+    if plan:
+        result["plan"] = build_plan(result, prefer=plan_cur)
     result["_input_rows"] = len(rows)
     return result
 
@@ -232,6 +265,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(_api_part(query))
             if path == "/api/compare":
                 return self._send_json(_api_compare(query))
+            if path == "/api/substitute":
+                return self._send_json(_api_substitute(query))
+            if path == "/api/resolve":
+                return self._send_json(_api_resolve(query))
             if path == "/api/params":
                 return self._send_json(_api_params(query))
             if path == "/api/bom":
@@ -257,23 +294,24 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/bom":
+            # 先取 URL query（支持 ?plan=1&plan_currency=CNY），再合并请求体
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(parsed.query).items()}
             body = self._read_body()
             if body[:4] == b"PK\x03\x04":            # xlsx 二进制直接交给解析器
-                return self._send_json(_api_bom({}, raw_body=body))
+                return self._send_json(_api_bom(q, raw_body=body))
             # 支持 urlencoded 表单(text=...) 或原始文本
-            q = {}
             if body:
                 try:
                     dec = body.decode("utf-8")
                     if dec.lstrip().startswith("{"):
-                        q = json.loads(dec)
+                        q.update(json.loads(dec))
                     elif "=" in dec:
-                        q = {k: v[0] for k, v in
-                             urllib.parse.parse_qs(dec).items()}
+                        q.update({k: v[0] for k, v in
+                                  urllib.parse.parse_qs(dec).items()})
                     else:
-                        q = {"text": dec}
+                        q.setdefault("text", dec)
                 except Exception:  # noqa: BLE001
-                    q = {"text": body.decode("utf-8", "replace")}
+                    q.setdefault("text", body.decode("utf-8", "replace"))
             return self._send_json(_api_bom(q))
         self._send_json({"error": "not found"}, 404)
 
@@ -377,6 +415,8 @@ HTML_TEMPLATE = """<!doctype html>
   <button data-tab="search" class="active">🔎 检索</button>
   <button data-tab="part">📦 料号查询</button>
   <button data-tab="compare">⚖️ 价格比对</button>
+  <button data-tab="sub">⚡ 替代料</button>
+  <button data-tab="resolve">🔀 型号解析</button>
   <button data-tab="params">🧬 参数检索</button>
   <button data-tab="bom">📋 BOM 报价</button>
   <button data-tab="fav">⭐ 收藏</button>
@@ -431,6 +471,34 @@ HTML_TEMPLATE = """<!doctype html>
   <div id="r-compare"></div>
 </section>
 
+<section class="tab" id="tab-sub">
+  <div class="card">
+    <div class="row">
+      <input type="text" id="u-id" placeholder="主料 C 号或型号，如 C8734 / STM32F103C8T6">
+      <input type="text" id="u-qty" value="1,10,100,1000" placeholder="数量档位">
+      <label style="flex:0 0 auto; display:flex; align-items:center; gap:6px">
+        <input type="checkbox" id="u-force" style="width:auto"> USD折CNY同表对比
+      </label>
+      <button class="go" id="u-go">找替代料</button>
+    </div>
+    <div class="muted" style="margin-top:6px">输入主料 → 列出官方替代料（型号/品牌/封装）并跨源比价，标出每个采购数量的最低价与直达购买链接。主料缺货或太贵时找可替换件。</div>
+  </div>
+  <div id="r-sub"></div>
+</section>
+
+<section class="tab" id="tab-resolve">
+  <div class="card">
+    <div class="row">
+      <input type="text" id="v-id" placeholder="厂商型号，如 STM32F103C8T6">
+      <input type="text" id="v-qty" placeholder="数量档位(可选)，如 1,100,1000">
+      <input type="number" id="v-limit" value="8" min="1" max="30" style="flex:0 0 130px">
+      <button class="go" id="v-go">解析型号</button>
+    </div>
+    <div class="muted" style="margin-top:6px">把型号展开为全部 C 号变体（同一芯片的不同包装/封装 + 同系列国产兼容料），每个变体附封装/库存/跨源最低价与购买链接；开发板/评估板归入“相关”。</div>
+  </div>
+  <div id="r-resolve"></div>
+</section>
+
 <section class="tab" id="tab-params">
   <div class="card">
     <div class="row">
@@ -453,6 +521,9 @@ HTML_TEMPLATE = """<!doctype html>
     <textarea id="b-text" placeholder="型号,数量,位号&#10;STM32F103C8T6,100,U1&#10;AMS1117-3.3,20,U2&#10;C8734,40,U3"></textarea>
     <div class="row" style="margin-top:10px">
       <input type="file" id="b-file" accept=".xlsx,.xlsm,.csv,.txt" style="flex:2">
+      <label style="flex:0 0 auto; display:flex; align-items:center; gap:6px">
+        <input type="checkbox" id="b-plan" style="width:auto"> 最优采购计划(每行选最低价供应商)
+      </label>
       <button class="go" id="b-load" style="flex:0 0 auto;background:#475569">📂 读取文件报价</button>
       <button class="go" id="b-go" style="flex:0 0 auto">批量报价</button>
     </div>
@@ -580,6 +651,77 @@ $("c-go").onclick = async () => {
     }
     box.innerHTML = t + w;
     if(d.errors&&d.errors.length) box.innerHTML += errBox(d.errors.join("; "));
+  } catch(e){ box.innerHTML = errBox(e.message); }
+};
+
+/* ---------- 替代料比价 ---------- */
+$("u-go").onclick = async () => {
+  const box = $("r-sub"); box.innerHTML = '<span class="muted">解析替代料并跨源比价中（约数秒）…</span>';
+  try {
+    const d = await api("substitute", {id:$("u-id").value, qty:$("u-qty").value, force_cny:$("u-force").checked?"1":""});
+    if(d.error){ box.innerHTML = errBox(d.error); return; }
+    let h = `<div class="muted">主料 <b>${esc(d.query)}</b>，替代料 ${d.alternates.length} 个：${d.alternates.map(esc).join("、")||"（数据源未提供）"}</div>`;
+    const altRows = (d.alternates||[]).map(c=>{
+      const recs = ((d.substitutes||{})[c]||{}).records||[];
+      const r0 = recs.find(r=>r.mpn)||recs[0];
+      return `<tr><td>${esc(c)}</td><td>${esc(r0?r0.mpn:"未解析")}</td><td>${esc(r0?r0.brand:"-")}</td><td>${esc(r0?r0.package:"-")}</td></tr>`;
+    }).join("");
+    h += '<h4>替代料清单</h4><table><tr><th>C号</th><th>型号</th><th>品牌</th><th>封装</th></tr>' + altRows + "</table>";
+    const comp = d.compare||{};
+    const qtys = Object.keys(comp.winners||{});
+    if(!qtys.length){ box.innerHTML = h + '<div class="muted">未取到价格记录。</div>'; return; }
+    let t = `<h4>多源比价（数量档：${qtys.map(esc).join(" / ")}）</h4><table><tr><th>源/SKU</th><th>型号</th><th>币种</th>${qtys.map(q=>`<th>${esc(q)}个</th>`).join("")}<th>购买</th></tr>`;
+    for(const c of (comp.columns||[])){
+      const mark = c.estimate?"≈":"";
+      t += `<tr><td>${esc(c.source)}/${esc(c.sku)}</td><td>${esc(c.mpn)}</td><td>${mark}${esc(c.currency)}</td>` +
+           qtys.map(q=>{ const v=c.rows[q]; return `<td>${v==null?"-":money(v)}</td>`; }).join("") +
+           `<td>${c.url?`<a href="${esc(c.url)}" target="_blank" rel="noopener">购买 ↗</a>`:"-"}</td></tr>`;
+    }
+    t += "</table>";
+    let w = "<h4>各数量最低价（各币种）</h4>";
+    for(const q of qtys){
+      for(const ww of (comp.winners[q]||[])){
+        w += `<div>${esc(q)}个：<b>${esc(ww.group_currency)} ${esc(ww.source)} ${esc(ww.sku)} ${money(ww.price)}</b> ${ww.estimate?"(估算)":""} ` +
+             `<a href="${esc(ww.url)}" target="_blank" rel="noopener">购买 ↗</a></div>`;
+      }
+    }
+    box.innerHTML = h + t + w;
+    if(comp.errors&&comp.errors.length) box.innerHTML += errBox(comp.errors.join("; "));
+  } catch(e){ box.innerHTML = errBox(e.message); }
+};
+
+/* ---------- 型号解析 ---------- */
+$("v-go").onclick = async () => {
+  const box = $("r-resolve"); box.innerHTML = '<span class="muted">解析型号变体中（约数秒）…</span>';
+  try {
+    const d = await api("resolve", {mpn:$("v-id").value, qty:$("v-qty").value, limit:$("v-limit").value});
+    if(d.error){ box.innerHTML = errBox(d.error); return; }
+    const vs = d.variants||[];
+    if(!vs.length){ box.innerHTML = errBox("未找到变体：" + JSON.stringify(d.errors||{})); return; }
+    let t = '<table><tr><th>C号</th><th>型号</th><th>品牌</th><th>封装</th><th>库存</th><th>最低价(各币种)</th><th>购买</th></tr>';
+    for(const v of vs){
+      const recs = v.records||[];
+      let prices = "";
+      const byCur = {};
+      for(const r of recs){
+        const aq = (r.at_qty||[])[0];
+        if(aq && aq.unit!=null) byCur[r.currency] = byCur[r.currency]==null?aq.unit:Math.min(byCur[r.currency], aq.unit);
+      }
+      prices = Object.entries(byCur).map(([c,p])=>`<span class="tag">${esc(c)} ${money(p)}</span>`).join(" ") || '<span class="muted">-</span>';
+      const url = recs[0]&&recs[0].url||"";
+      const sku = vs.map(x=>x.sku); // noop keep simple
+      t += `<tr><td>${esc(v.sku)}</td><td>${esc(v.mpn)}</td><td>${esc(v.brand||"")}</td>
+        <td>${esc(v.package||"")}</td><td>${esc(v.stock==null?"":v.stock)}</td><td>${prices}</td>
+        <td>${url?`<a href="${esc(url)}" target="_blank" rel="noopener">购买 ↗</a>`:"-"}</td></tr>`;
+    }
+    t += "</table>";
+    let rel = "";
+    if(d.related&&d.related.length){
+      rel = '<div style="margin-top:8px"><h4>相关（开发板/评估板等）</h4>' +
+        d.related.slice(0,6).map(x=>`<span class="tag">${esc(x.sku)} ${esc(x.mpn||"")} ${esc(x.brand||"")}</span>`).join(" ") + "</div>";
+    }
+    box.innerHTML = `<div class="muted">型号 <b>${esc(d.query)}</b> 共 ${vs.length} 个 C 号变体</div>` + t + rel;
+    if(d.errors&&Object.keys(d.errors).length) box.innerHTML += errBox(JSON.stringify(d.errors));
   } catch(e){ box.innerHTML = errBox(e.message); }
 };
 
@@ -742,13 +884,34 @@ function renderBom(d, box){
     s += `<div>${esc(x.source)} ${esc(x.currency)}：${x.lines} 行 / ${x.qty} pcs，合计 <b>${money(x.total)} ${esc(x.currency)}</b> ` +
          (x.url?`<a href="${esc(x.url)}" target="_blank" rel="noopener">直达 ↗</a>`:"") + "</div>";
   }
-  box.innerHTML = `<div class="muted">共 ${rows.length} 行${d._fmt==="xlsx"?"（来源：Excel 文件）":""}</div>` + t + warn + s +
+  let p = "";
+  if(d.plan){
+    const pl = d.plan;
+    p = `<h4>最优采购计划（首选币种 ${esc(pl.prefer)}，每行取该币种总价最低供应商）</h4>`;
+    p += '<table><tr><th>行</th><th>料号</th><th>数量</th><th>采购源</th><th>币种</th><th>单价</th><th>合计</th><th>购买</th></tr>';
+    for(const L of (pl.lines||[])){
+      const ch = L.chosen;
+      if(!ch){ p += `<tr><td>${L.line}</td><td>${esc(L.ident)}</td><td>${L.qty}</td><td colspan="5" class="err">无报价</td></tr>`; continue; }
+      p += `<tr><td>${L.line}</td><td>${esc(L.ident)}</td><td>${L.qty}</td>
+        <td>${esc(ch.source)}/${esc(ch.sku)}</td><td>${esc(ch.currency)}</td>
+        <td>${money(ch.unit)}</td><td><b>${money(ch.total)}</b></td>
+        <td>${ch.url?`<a href="${esc(ch.url)}" target="_blank" rel="noopener">购买 ↗</a>`:"-"}</td></tr>`;
+    }
+    p += "</table>";
+    for(const x of (pl.by_supplier||[])){
+      p += `<div>${esc(x.source)} ${esc(x.currency)}：${x.lines} 行 / ${x.qty} pcs，合计 <b>${money(x.total)} ${esc(x.currency)}</b> ` +
+           (x.url?`<a href="${esc(x.url)}" target="_blank" rel="noopener">直达 ↗</a>`:"") + "</div>";
+    }
+    p += `<div>💰 采购计划总价：<b style="color:var(--ok)">${money(pl.total)} ${esc(pl.prefer)}</b></div>`;
+  }
+  box.innerHTML = `<div class="muted">共 ${rows.length} 行${d._fmt==="xlsx"?"（来源：Excel 文件）":""}</div>` + t + warn + s + p +
     '<div class="muted" style="margin-top:8px">说明：CNY 为立创含税价，USD 为不含税价；不同币种未折算，不直接比较。C 号/完整型号会自动补全精确型号。</div>';
 }
 async function bomQuote(payload){
   const box = $("r-bom"); box.innerHTML = '<span class="muted">批量报价中（多源并发，约数秒）…</span>';
+  const params = $("b-plan").checked ? {plan:"1", plan_currency:"CNY"} : undefined;
   try {
-    const d = await api("bom", null, payload);
+    const d = await api("bom", params, payload);
     renderBom(d, box);
   } catch(e){ box.innerHTML = errBox(e.message); }
 }

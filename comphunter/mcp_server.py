@@ -24,7 +24,8 @@ from . import store
 from .compare import DEFAULT_USD_CNY, compare
 from .search import by_params, search as search_all
 from .sources import SOURCES
-from .bom import parse_bom, quote_bom
+from .bom import build_plan, parse_bom, quote_bom
+from .cli import DEFAULTS, substitute_all, resolve_variants
 from .sources.common import NotConfigured, SourceError, at_qty, is_lcsc_code
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -292,6 +293,32 @@ def _tool_history(params: dict) -> dict:
             "counts": store.history_count_by_kind()}
 
 
+def _tool_substitute(params: dict) -> dict:
+    ident = str(params.get("id", params.get("ident", ""))).strip()
+    if not ident:
+        return {"error": "id 必填（C 号或型号）"}
+    qtys = [int(q) for q in re.split(r"[,\s]+", str(params.get("qty", "1,10,100,1000")).strip()) if q]
+    sources = [s.strip() for s in str(params.get("sources", "")).split(",") if s.strip()] or None
+    force_cny = bool(params.get("force_cny", False))
+    rate = params.get("rate")
+    try:
+        rate = float(rate) if rate is not None else DEFAULT_USD_CNY
+    except (TypeError, ValueError):
+        rate = DEFAULT_USD_CNY
+    _record("substitute", ident, {"qty": ",".join(str(q) for q in qtys),
+                                    "force_cny": force_cny})
+    return substitute_all(ident, sources, qtys, rate, force_cny)
+
+def _tool_resolve(params: dict) -> dict:
+    mpn = str(params.get("mpn", params.get("id", ""))).strip()
+    if not mpn:
+        return {"error": "mpn 必填（厂商型号）"}
+    limit = min(int(params.get("limit", 8)), 30)
+    qtys = [int(q) for q in re.split(r"[,\s]+", str(params.get("qty", "")).strip()) if q]
+    sources = [s.strip() for s in str(params.get("sources", "")).split(",") if s.strip()] or None
+    _record("resolve", mpn, {"limit": limit})
+    return resolve_variants(mpn, sources, qtys, limit)
+
 def _tool_bom(params: dict) -> dict:
     """整张 BOM 清单批量报价：逐行多源比价 + 供应商汇总，C 号自动补全精确型号。"""
     text = str(params.get("text") or "").strip()
@@ -300,10 +327,14 @@ def _tool_bom(params: dict) -> dict:
     rows = parse_bom(text)
     if not rows:
         return {"error": "未解析到任何料号，支持 CSV/TSV，列名如 mpn,型号 / qty,数量 / refs,位号"}
-    _record("bom", rows[0].get("ident") or "", {"lines": len(rows)})
+    _record("bom", rows[0].get("ident") or "", {"lines": len(rows),
+                                                 "plan": bool(params.get("plan"))})
     result = quote_bom(rows)
+    if params.get("plan"):
+        result["plan"] = build_plan(result, prefer=str(params.get("plan_currency") or "CNY"))
     return {"lines": len(result["rows"]), "rows": result["rows"],
-            "summary": result["summary"], "errors": result["errors"]}
+            "summary": result["summary"], "errors": result["errors"],
+            "plan": result.get("plan")}
 
 
 # ---------------- MCP plumbing ----------------
@@ -370,10 +401,29 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "limit": {"type": "integer", "default": 20},
          "kinds": {"type": "array", "items": {"type": "string"}, "description": "如 ['search','part']"}}}},
-    {"name": "quote_bom",
-     "description": "BOM 批量报价：粘贴整张元器件清单（CSV/TSV，每行 料号,数量,位号；可直接贴 Excel 复制的表格），逐行多源比价并汇总各供应商总额。C 号或完整型号会自动补全精确型号；含糊型号会列出候选供选择。",
+    {"name": "find_substitutes",
+     "description": "替代料 + 比价：输入主料 C 号/型号，返回官方替代料清单（含型号/品牌/封装）并跨源比价，标出每个采购数量的最低价与直达购买链接。常用场景：主料缺货或太贵时找可替换件。",
      "inputSchema": {"type": "object", "properties": {
-         "text": {"type": "string", "description": "BOM 文本，如 STM32F103C8T6,100,U1\nC8734,50,U2\nAMS1117-3.3,20,U3"}},
+         "id": {"type": "string", "description": "主料 C 编号或型号，如 C8734 或 STM32F103C8T6"},
+         "qty": {"type": "string", "default": "1,10,100,1000"},
+         "sources": {"type": "string", "description": "数据源，逗号分隔，默认 lceda,lcsc,jlc"},
+         "force_cny": {"type": "boolean", "default": False},
+         "rate": {"type": "number", "description": "USD->CNY 汇率（默认 7.2）"}},
+         "required": ["id"]}},
+    {"name": "resolve_variants",
+     "description": "型号解析：把厂商型号展开为全部 C 号变体（同一 MPN 的不同包装/封装，以及同系列国产兼容料），每个变体附封装/库存/跨源最低价与购买链接。",
+     "inputSchema": {"type": "object", "properties": {
+         "mpn": {"type": "string", "description": "厂商型号，如 STM32F103C8T6"},
+         "qty": {"type": "string", "description": "采购数量档位，逗号分隔（可选）"},
+         "sources": {"type": "string", "description": "数据源，逗号分隔，默认 lceda,lcsc,jlc"},
+         "limit": {"type": "integer", "default": 8}},
+         "required": ["mpn"]}},
+    {"name": "quote_bom",
+     "description": "BOM 批量报价：粘贴整张元器件清单（CSV/TSV，每行 料号,数量,位号；可直接贴 Excel 复制的表格），逐行多源比价并汇总各供应商总额。plan=true 时额外返回最优采购计划：每行在首选币种内取总价最低供应商（该币种无报价回退其他币种）。C 号或完整型号会自动补全精确型号；含糊型号会列出候选供选择。",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "BOM 文本，如 STM32F103C8T6,100,U1\nC8734,50,U2\nAMS1117-3.3,20,U3"},
+         "plan": {"type": "boolean", "default": False, "description": "是否生成最优采购计划（每行选最低价供应商）"},
+         "plan_currency": {"type": "string", "default": "CNY", "description": "采购计划首选币种，如 CNY/USD"}},
          "required": ["text"]}},
 ]
 
@@ -389,7 +439,8 @@ def _handle(method: str, params: dict) -> dict:
               "get_datasheet": _tool_datasheet, "check_sources": _tool_check,
               "favorite_add": _tool_favorite_add, "favorite_list": _tool_favorite_list,
               "favorite_remove": _tool_favorite_remove, "favorite_prices": _tool_favorite_prices,
-              "history": _tool_history, "quote_bom": _tool_bom}.get(name)
+              "history": _tool_history, "quote_bom": _tool_bom,
+              "find_substitutes": _tool_substitute, "resolve_variants": _tool_resolve}.get(name)
         if not fn:
             return {"content": [{"type": "text", "text": f"未知工具: {name}"}], "isError": True}
         try:

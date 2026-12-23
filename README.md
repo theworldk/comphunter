@@ -7,7 +7,7 @@
 > 1. **CLI** —— 终端直接查（零安装，Python 3 标准库）
 > 2. **MCP Server** —— 接入任意 MCP 客户端（Cursor、Claude Desktop 等），让 AI 直接帮你查
 > 3. **Agent Skill** —— `SKILL.md`，教 Agent 怎么正确使用（不编价格、必给链接、标注币种）
-> 4. **Web UI** —— `webui` 启动本地浏览器界面：检索/查询/比价/参数/BOM 全可视化
+> 4. **Web UI** —— `webui` 启动本地浏览器界面：检索/查询/比价/替代料/型号解析/参数/BOM 全可视化
 
 ---
 
@@ -19,14 +19,17 @@
 | 多源价格/库存 | 立创中国(CNY)+立创国际(USD)+嘉立创(USD) 一次拉齐 | `part` |
 | 采购量计价 | 按 MOQ/阶梯价算指定数量的单价与总价 | `part --qty` |
 | 价格比对 | 同数量对齐、分币种给最低价 + 购买链接 | `compare` |
+| 替代料比价 | 主料缺货/太贵 → 官方替代料清单 + 跨源比价，标出各数量最低价与购买链接 | `substitute` |
+| 型号变体解析 | 同一型号的全部 C 号变体（不同包装/封装 + 同系列国产兼容料），各附封装/库存/最低价 | `resolve` |
 | 参数选型 | "Cortex-M3、IO≥30、LQFP-48、3 个串口" 筛出候选 | `params` |
 | 数据手册 | 自动解析并下载 PDF（支持直接传 URL） | `datasheet` |
 | BOM 批量报价 | CSV/TSV/**Excel(.xlsx)** 文件、内联文本或 stdin 批量报价，C 号自动补全精确型号，按供应商汇总 | `bom` |
-| Web UI | 本地浏览器界面：检索/查询/比价/参数/BOM(.xlsx 上传)/收藏/历史 七合一 | `webui` |
+| BOM 最优采购计划 | 每行在首选币种内选总价最低供应商，生成采购清单与计划总价 | `bom --plan` |
+| Web UI | 本地浏览器界面：检索/查询/比价/替代料/型号解析/参数/BOM(.xlsx 上传)/收藏/历史 九合一 | `webui` |
 | 收藏常用料号 | 收藏并缓存价格快照+备注，`favorite show` 一键刷新实时价 | `favorite` |
 | 查询历史 | 检索/查价自动记日志，可过滤复用上次条件 | `history` |
 | 健康检查 | 每个数据源是否可用 | `check` |
-| AI 接入 | 12 个 MCP 工具供任意 MCP 客户端调用 | `mcp` |
+| AI 接入 | 14 个 MCP 工具供任意 MCP 客户端调用 | `mcp` |
 
 实拍样例（真实输出）：
 
@@ -72,6 +75,35 @@ $ py -m comphunter params stm32f103 --require "CPU Core=Cortex-M3" "Number of I/
 ```
 
 ```
+$ py -m comphunter substitute C8734 --qty 1,100 --force-cny   # 替代料 + 跨源比价
+# 替代料 C8734（数量档: 1, 100）
+  替代料 5 个: C2969777, C1121900, C1338636, C2687451, C556576
+C号        型号               品牌         封装
+C2687451  CH32F103C8T6     WCH(沁恒)    LQFP-48(7x7)
+C556576   CKS32F103C8T6    CKS(中科芯)   LQFP-48(7x7)
+...（跨源比价表略，见命令行实测）
+各数量最低价（各币种）:
+  1个: CNY lceda C2687451 7.25
+      购买(lceda): https://item.szlcsc.com/2791510.html
+  100个: CNY lceda C2687451 5.41
+      购买(lceda): https://item.szlcsc.com/2791510.html
+```
+
+```
+$ py -m comphunter resolve STM32F103C8T6 --qty 1    # 型号 -> 全部 C 号变体
+# 型号解析 STM32F103C8T6（C 号变体 4 个）
+C号        型号               品牌          封装            库存     各币种最低价
+C8734     STM32F103C8T6    ST(意法半导体)   LQFP-48(7x7)  34318  8.85CNY 1.4407USD
+C2969777  STM32F103C8T6TR  ST(意法半导体)   LQFP-48(7x7)  4      12.48CNY 2.0316USD
+C393540   APM32F103C8T6    Geehy(极海半导  LQFP-48(7x7)  3926   7.33CNY 1.1933USD
+C3151837  FCM32F103C8T6    FCM(闪芯微)    LQFP-48(7x7)  693    5.54CNY 0.9019USD
+  购买 C8734: https://item.szlcsc.com/9243.html
+  购买 C3151837: https://item.szlcsc.com/3713114.html
+相关（同系列/国产兼容）:
+  C22396880  LCKFB-DKX-STM32F103C8T6  (立创开发板)
+```
+
+```
 $ py -m comphunter bom 我的清单.xlsx          # Excel 文件直接报价（.csv/.tsv/.txt 同样支持）
 # BOM 报价（2 行料号，源: lceda, lcsc, jlc）
 行  料号             数量   源      币种   单价     总额      库存
@@ -104,6 +136,20 @@ $ py -m comphunter bom "u-blox NEO-M8N,5"     # 含糊型号 -> 列出候选，�
     提示：改用 C 号（如 C6330769）或完整型号+封装可精确报价。
 ```
 
+```
+$ py -m comphunter bom "STM32F103C8T6,100`nAMS1117-3.3,50`nC8734,10`nC2687451,30" --plan
+# 最优采购计划（首选币种 CNY，每行一个最低价供应商）
+  行  料号             数量   采购源    币种   单价      总额      库存  链接
+  1  STM32F103C8T6  100  lceda  CNY  6.8     680.00  ✓   https://item.szlcsc.com/9243.html
+  2  AMS1117-3.3    50   lceda  CNY  0.2418  12.09   ✓   https://item.szlcsc.com/22043131.html
+  3  C8734          10   lceda  CNY  7.65    76.50   ✓   https://item.szlcsc.com/9243.html
+  4  C2687451       30   lceda  CNY  5.41    162.30  ✓   https://item.szlcsc.com/2791510.html
+  计划合计: 930.89 CNY  （混合币种时仅按首选币种汇总）
+  按供应商:
+    lceda  CNY  4 行, 190 pcs, 合计 930.89 CNY
+          直达: https://item.szlcsc.com/9243.html
+```
+
 ---
 
 ## 快速开始
@@ -130,6 +176,13 @@ py -m comphunter part C8734 C8323 C8322 --qty 100        # 多料号（BOM）
 py -m comphunter compare C8734 --qty 1,100,1000
 py -m comphunter compare C8734 --qty 100 --force-cny     # USD 按汇率折 CNY 估算
 
+# 替代料比价（主料缺货/太贵时找可替换件，含跨源比价与购买链接）
+py -m comphunter substitute C8734 --qty 1,100,1000
+py -m comphunter substitute C8734 --force-cny            # USD 折算 CNY 同表对比
+
+# 型号变体解析（同一型号的全部 C 号变体：不同包装/封装 + 国产兼容料）
+py -m comphunter resolve STM32F103C8T6 --qty 1,100
+
 # 参数选型（支持中文参数名）
 py -m comphunter params stm32f103 --require "CPU Core=Cortex-M3" "Number of I/O>=30" "封装=LQFP-48"
 py -m comphunter params stm32f103 --require "内核=Cortex-M3" "IO口数量>=30" "封装=LQFP-48"
@@ -142,10 +195,11 @@ py -m comphunter datasheet "https://.../xxx.pdf" -o datasheets
 py -m comphunter bom boms/我的清单.csv
 py -m comphunter bom boms/我的清单.xlsx
 py -m comphunter bom "STM32F103C8T6,100`nAMS1117-3.3,20"
+py -m comphunter bom "STM32F103C8T6,100`nAMS1117-3.3,50" --plan   # 最优采购计划（每行选最低价供应商）
 Get-Content boms\清单.csv | py -m comphunter bom -
 py -m comphunter bom boms\清单.xlsx --json
 
-# Web UI（浏览器界面：检索/查询/比价/参数/BOM(.xlsx 上传)/收藏/历史）
+# Web UI（浏览器界面：检索/查询/比价/替代料/型号解析/参数/BOM(.xlsx 上传)/收藏/历史）
 py -m comphunter webui                # 自动打开浏览器 http://127.0.0.1:8765
 py -m comphunter webui --port 9000 --no-browser
 
@@ -188,13 +242,15 @@ Settings → MCP → Add server，类型选 `command`，命令同上。典型的
 }
 ```
 
-暴露的 12 个工具（检索/查价/BOM 类工具会自动记录到查询历史）：
+暴露的 14 个工具（检索/查价/BOM 类工具会自动记录到查询历史）：
 
 | 工具 | 作用 |
 | --- | --- |
 | `search_components` | 关键词/型号检索（默认立创中国）|
 | `get_component` | C 号/型号跨源查价格/库存/参数/替代料 |
 | `compare_prices` | 多商城比价（可 force_cny 折算）|
+| `find_substitutes` | 替代料 + 比价：主料 → 官方替代料清单 + 跨源比价，标出各数量最低价与直达购买链接 |
+| `resolve_variants` | 型号解析：展开同一型号的全部 C 号变体（包装/封装/国产兼容料），附封装/库存/最低价/购买链接 |
 | `search_by_params` | 按结构化参数筛选选型 |
 | `get_datasheet` | 下载数据手册 PDF |
 | `check_sources` | 各数据源健康检查 |
@@ -203,7 +259,7 @@ Settings → MCP → Add server，类型选 `command`，命令同上。典型的
 | `favorite_remove` | 取消收藏 |
 | `favorite_prices` | 刷新收藏的实时价格/库存（可指定 ids、qty 档位）|
 | `history` | 查询历史日志（按 kind 过滤）+ 按类型统计 |
-| `quote_bom` | 整张 BOM 清单批量报价（粘贴 CSV/TSV，每行 料号,数量,位号），逐行多源比价 + 供应商汇总，C 号自动补全精确型号 |
+| `quote_bom` | 整张 BOM 清单批量报价（粘贴 CSV/TSV，每行 料号,数量,位号），逐行多源比价 + 供应商汇总，C 号自动补全精确型号；`plan=true` 额外返回最优采购计划（每行选最低价供应商） |
 
 协议健康检查：`py -m comphunter.mcp_server --check`。
 
@@ -280,9 +336,9 @@ py -m comphunter part STM32F103C8T6 --sources lceda,lcsc,jlc,mouser,digikey
         ┌──────────────────────────────┐
         │  comphunter 引擎（Python 标准库，零依赖）        │
         │  cli.py       命令行入口 + 人类可读表格/JSON      │
-        │  mcp_server.py MCP stdio 服务器（12 个工具）      │
+        │  mcp_server.py MCP stdio 服务器（14 个工具）      │
         │  store.py     查询历史 + 收藏（~/.comphunter）     │
-        │  webui.py     浏览器界面（stdlib HTTP + 11 个 API） │
+        │  webui.py     浏览器界面（stdlib HTTP + 14 个 API） │
         │  search.py    多源并发检索 + 参数筛选（中文别名）   │
         │  compare.py   同数量对齐 + 分币种最低价比对        │
         │  bom.py       BOM 解析(CSV/TSV/xlsx/GBK) + C 号补全  │
@@ -318,6 +374,8 @@ outputs/comphunter/
 - [ ] 官方 API 适配：立创商城开放平台、Mouser/DigiKey 完整配 key 流程（已留接口）
 - [x] BOM 批量：CSV/TSV/Excel(xlsx) 文件批量报价 + C 号自动补全精确型号 + 供应商汇总（`bom`）
 - [x] 收藏与查询历史：常用料号收藏、一键刷新实时价、检索日志复用（`favorite` / `history`，数据存 `~/.comphunter`）
+- [x] 替代料比价 + 型号变体解析：吸收 lcsc-cli-unofficial 的 substitute/resolve 思路，`substitute` / `resolve` 命令 + MCP 工具 + Web UI
+- [x] BOM 最优采购计划：吸收 bom_checker 的最优采购单分配，`bom --plan` 每行选最低价供应商，生成采购清单与计划总价
 - [ ] 汇率实时获取（当前 TTL 缓存，汇率默认 7.2 可配 `COMPHUNTER_USD_CNY`）
 - [x] Web UI：图形化选型与比价（`webui`）
 - [ ] 价格历史曲线：跟踪涨跌，缺货预警

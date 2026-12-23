@@ -1,4 +1,4 @@
-"""comphunter CLI：search / part / compare / params / datasheet / bom / favorite / history / webui / mcp / check。"""
+﻿"""comphunter CLI：search / part / compare / substitute / resolve / params / datasheet / bom / favorite / history / webui / mcp / check。"""
 
 from __future__ import annotations
 
@@ -200,7 +200,192 @@ def cmd_compare(args) -> int:
     return 0
 
 
-# ---------------- search ----------------
+# ---------------- search ----------------# ---------------- substitute / resolve ----------------
+
+def _alternates_of(ident: str, sources=None) -> list:
+    """主料号 -> 替代料 C 号列表（来自 LCSC alternatePartList，去重、排除自身）。"""
+    out = resolve_part(ident, sources or DEFAULTS, [])
+    own = {ident.strip().upper()} if is_lcsc_code(ident) else set()
+    alts = []
+    for r in out.get("records", []):
+        for c in (r.get("alternates") or []):
+            cu = str(c).upper()
+            if cu and cu not in own and cu not in alts:
+                alts.append(cu)
+    return alts
+
+def substitute_all(ident: str, sources=None, qtys=None, rate=None, force_cny=False) -> dict:
+    """主料号 -> 替代料多源比价（CLI/MCP/WebUI 共用引擎）。
+    1) 解析主料号价格与替代料 C 号列表；2) 并发对每个替代料跨源取价；
+    3) 复用 compare 引擎做同数量对齐比价，返回结构化结果。"""
+    sources = sources or DEFAULTS
+    qtys = list(qtys or [])
+    main = resolve_part(ident, sources, qtys)
+    alts = _alternates_of(ident, sources)
+    subs = {}
+    if alts:
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            futs = {ex.submit(resolve_part, c, sources, qtys): c for c in alts}
+            for f, c in futs.items():
+                try:
+                    subs[c] = f.result()
+                except Exception:
+                    subs[c] = {"records": [], "errors": {}}
+    all_records = list(main.get("records", []))
+    for s in subs.values():
+        all_records.extend(s.get("records", []))
+    comp = compare(all_records, qtys, usd_cny=rate, force_cny=force_cny) if all_records else {}
+    return {"query": ident, "qtys": qtys, "alternates": alts, "main": main,
+            "substitutes": {c: {"records": s["records"], "errors": s["errors"]}
+                             for c, s in subs.items()},
+            "compare": comp}
+
+def resolve_variants(mpn: str, sources=None, qtys=None, limit: int = 8) -> dict:
+    """型号 -> 全部 C 号变体（同一 MPN 的不同包装/封装，以及同系列国产替代），尽量带多源价。
+    用立创中国搜索同一 MPN 的每个 C 号，再并发跨源取价补全封装/库存/价格/购买链接。"""
+    sources = sources or DEFAULTS
+    qtys = list(qtys or [])
+    mpn = mpn.strip().upper()
+    out = {"query": mpn, "variants": [], "related": [], "errors": {}}
+    try:
+        _, items = SOURCES["lceda"].search(mpn, max(limit, 10))
+    except Exception as e:
+        out["errors"]["lceda"] = _err(e)
+        return out
+    m = re.search(r"\d+F\d+[A-Z]\d*[A-Z]?\d*", mpn)
+    core = m.group(0) if m else mpn
+    exact = [r for r in items if (r["mpn"] or "").upper() == mpn.upper()]
+    variants = [r for r in items if r not in exact
+                 and core and core in (r["mpn"] or "").upper()
+                 and not any(k in (r["mpn"] or "").upper() for k in ("DK", "KIT", "EVAL", "BOARD", "开发板"))]
+    variant_items = exact + variants
+    near = [r for r in items if r not in variant_items]
+    codes = [r["sku"] for r in variant_items[:limit]]
+    details = {}
+    if codes:
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            futs = {ex.submit(resolve_part, c, sources, qtys): c for c in codes}
+            for f, c in futs.items():
+                try:
+                    details[c] = f.result()
+                except Exception:
+                    details[c] = {"records": [], "errors": {}}
+    for it in variant_items[:limit]:
+        c = it["sku"]
+        d = details.get(c, {})
+        recs = d.get("records", [])
+        r0 = next((r for r in recs if r.get("mpn")), recs[0] if recs else None)
+        out["variants"].append({
+            "sku": c, "mpn": it.get("mpn"), "brand": it.get("brand"),
+            "package": (r0 or {}).get("package") or it.get("package"),
+            "stock": (r0 or {}).get("stock"),
+            "records": recs, "errors": d.get("errors", {}),
+        })
+    if near:
+        out["related"] = [{"sku": r["sku"], "mpn": r["mpn"], "brand": r["brand"]}
+                           for r in near[:5]]
+    return out
+
+def cmd_substitute(args) -> int:
+    ident = args.id.strip()
+    qtys = [int(q) for q in args.qty.split(",") if q.strip()] or [1, 10, 100, 1000]
+    _record("substitute", ident, {"qty": ",".join(str(q) for q in qtys),
+                                    "force_cny": bool(getattr(args, "force_cny", False))})
+    out = substitute_all(ident, args.sources.split(",") if args.sources else None,
+                         qtys, getattr(args, "rate", None),
+                         bool(getattr(args, "force_cny", False)))
+    if args.json:
+        json.dump(out, sys.stdout, ensure_ascii=False, indent=1)
+        print()
+        return 0
+    print(f"# 替代料 {out['query']}（数量档: {', '.join(map(str, out['qtys']))}）")
+    print(f"  替代料 {len(out['alternates'])} 个: {', '.join(out['alternates']) if out['alternates'] else '（数据源未提供）'}")
+    if out["alternates"]:
+        rows = [["C号", "型号", "品牌", "封装"]]
+        for c in out["alternates"]:
+            recs = out["substitutes"][c]["records"]
+            r0 = next((r for r in recs if r.get("mpn")), recs[0] if recs else None)
+            rows.append([c, (r0.get("mpn") or "未解析")[:18] if r0 else "未解析",
+                         (r0.get("brand") or "-")[:12] if r0 else "-",
+                         (r0.get("package") or "-")[:18] if r0 else "-"])
+        print(_table(rows))
+        print()
+    comp = out.get("compare") or {}
+    if not comp:
+        print("（未取到任何价格记录）")
+        return 1
+    if comp.get("force_cny"):
+        print(f"（USD 已按 {comp['usd_cny']} 汇率折算为 CNY 估算）")
+    header = ["源/SKU", "型号", "币种"] + [f"{q}个" for q in comp["qtys"]]
+    rows = [header]
+    for c in comp["columns"]:
+        mark = "≈" if c.get("estimate") else " "
+        row = [f"{c['source']}/{c['sku']}", (c.get("mpn") or "")[:16],
+               mark + (c.get("currency") or "")]
+        row += ["-" if v is None else f"{v:.2f}" for v in (c["rows"].get(q) for q in comp["qtys"])]
+        rows.append(row)
+    print(_table(rows))
+    print("各数量最低价（各币种）:")
+    for q, ws in comp["winners"].items():
+        parts = []
+        for w in ws:
+            est = "(估算)" if w.get("estimate") else ""
+            parts.append(f"{w['group_currency']} {w['source']} {w['sku']} {w['price']}{est}")
+        print(f"  {q}个: " + " | ".join(parts))
+        for w in ws:
+            print(f"      购买({w['source']}): {w['url']}")
+    for e in comp["errors"]:
+        print(f"[警告] {e}", file=sys.stderr)
+    missing = [c for c, s in out["substitutes"].items() if not s["records"]]
+    if missing:
+        print(f"[警告] 未取到替代料价格: {', '.join(missing)}", file=sys.stderr)
+    return 0
+
+def cmd_resolve(args) -> int:
+    mpn = args.mpn.strip()
+    limit = max(1, min(args.limit, 30))
+    qtys = [int(q) for q in (args.qty or "").split(",") if q.strip()] or [1, 10, 100]
+    _record("resolve", mpn, {"limit": limit})
+    out = resolve_variants(mpn, args.sources.split(",") if args.sources else None,
+                           qtys, limit)
+    if args.json:
+        json.dump(out, sys.stdout, ensure_ascii=False, indent=1)
+        print()
+        return 0 if out["variants"] else 1
+    print(f"# 型号解析 {out['query']}（C 号变体 {len(out['variants'])} 个）")
+    if not out["variants"]:
+        print("（未找到该型号的 C 号记录）")
+        for name, e in out.get("errors", {}).items():
+            print(f"[{name}] 错误: {e.get('message')}", file=sys.stderr)
+        return 1
+    rows = [["C号", "型号", "品牌", "封装", "库存", "各币种最低价"]]
+    for v in out["variants"]:
+        recs = v["records"]
+        by_cur = {}
+        for r in recs:
+            if r.get("price_breaks"):
+                p = r["price_breaks"][0]["price"]
+                cur = r.get("currency") or "?"
+                if cur not in by_cur or p < by_cur[cur]:
+                    by_cur[cur] = p
+        price = " ".join(f"{v:g}{k}" for k, v in sorted(by_cur.items())) or "-"
+        stock = v.get("stock")
+        rows.append([v["sku"], (v.get("mpn") or "")[:18], (v.get("brand") or "")[:10],
+                     (v.get("package") or "")[:16], "-" if stock is None else str(stock), price])
+    print(_table(rows))
+    for v in out["variants"]:
+        urls = [r["url"] for r in v["records"] if r.get("url")]
+        if urls:
+            print(f"  购买 {v['sku']}: {urls[0]}")
+    if out.get("related"):
+        print("相关（同系列/国产兼容）:")
+        for x in out["related"]:
+            print(f"  {x['sku']}  {x.get('mpn') or ''}  ({x.get('brand') or ''})")
+    for name, e in out.get("errors", {}).items():
+        print(f"[{name}] 错误: {e.get('message')}", file=sys.stderr)
+    return 0 if out["variants"] else 1
+
+
 def cmd_search(args) -> int:
     _record("search", args.keyword, {"source": args.source, "limit": args.limit})
     out = search_all(args.keyword, sources=[args.source], limit=args.limit)
@@ -532,8 +717,24 @@ def main(argv=None) -> int:
     b.add_argument("--sources", default=",".join(DEFAULTS))
     b.add_argument("--default-qty", type=int, default=1, help="未标数量的行默认用量")
     b.add_argument("--workers", type=int, default=6, help="并发线程数")
+    b.add_argument("--plan", action="store_true", help="生成最优采购计划：每行选一个最低价供应商（默认优先 CNY）")
+    b.add_argument("--plan-currency", default="CNY", help="采购计划首选币种（默认 CNY）")
 
     ck = sub.add_parser("check", help="各数据源健康检查")
+    su = sub.add_parser("substitute", help="替代料 + 比价：主料号 -> 替代料清单 + 多源价格比对")
+    su.add_argument("id", help="C 编号或型号，如 C8734")
+    su.add_argument("--sources", default=",".join(DEFAULTS))
+    su.add_argument("--qty", default="1,10,100,1000")
+    su.add_argument("--rate", type=float, default=float(os.environ.get("COMPHUNTER_USD_CNY", DEFAULT_USD_CNY)),
+                   help="USD->CNY 汇率（估算用）")
+    su.add_argument("--force-cny", action="store_true", help="把 USD 按汇率折成 CNY 参与同表对比")
+
+    rv = sub.add_parser("resolve", help="型号解析：把型号展开为全部 C 号变体（不同包装/封装/国产替代）并附价格")
+    rv.add_argument("mpn", help="厂商型号，如 STM32F103C8T6")
+    rv.add_argument("--sources", default=",".join(DEFAULTS))
+    rv.add_argument("--qty", default="", help="采购数量档位，逗号分隔（可选，附每个变体采购价）")
+    rv.add_argument("--limit", type=int, default=8)
+
 
     fav = sub.add_parser("favorite", help="收藏元器件，方便下次购买快速查价/直达链接")
     favsub = fav.add_subparsers(dest="fav_cmd", required=True)
@@ -552,13 +753,14 @@ def main(argv=None) -> int:
     h.add_argument("--clear", action="store_true", help="清空历史")
 
     # 每个子命令都支持 --json（放在子命令前或后均可），默认不污染命名空间
-    for _p in (s, p, c, pr, d, m, b, w, ck, fav, fa, fr, fl, fs, h):
+    for _p in (s, p, c, su, rv, pr, d, m, b, w, ck, fav, fa, fr, fl, fs, h):
         _p.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                         help=argparse.SUPPRESS)
 
     args = ap.parse_args(argv)
     args.json = getattr(args, "json", False)
     return {"search": cmd_search, "part": cmd_part, "compare": cmd_compare,
+        "substitute": cmd_substitute, "resolve": cmd_resolve,
             "params": cmd_params, "datasheet": cmd_datasheet, "mcp": _cmd_mcp,
             "bom": _cmd_bom, "webui": _cmd_webui, "check": cmd_check,
             "favorite": cmd_favorite, "history": cmd_history}[args.cmd](args)

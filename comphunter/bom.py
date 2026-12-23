@@ -243,6 +243,51 @@ def quote_bom(rows: list, sources=None, workers: int = 6) -> dict:
     return result
 
 
+def build_plan(result: dict, prefer: str = "CNY") -> dict:
+    """从 quote_bom 结果生成最优采购计划：每行选一个供应商（优先 prefer 币种）。
+    每行在 prefer 币种内取总价最低；该币种无报价时回退到其他币种中总价最低者。
+    返回 {"prefer", "lines", "by_supplier", "total"}。"""
+    lines, agg = [], {}
+    total = 0.0
+    for r in result.get("rows", []):
+        picks = r.get("picks") or []
+        by_cur = {}
+        for pk in picks:
+            if pk.get("total") is None:
+                continue
+            by_cur.setdefault(pk["currency"], []).append(pk)
+        choice = None
+        if prefer in by_cur:
+            choice = min(by_cur[prefer], key=lambda p: p["total"])
+        elif by_cur:
+            cur = min(by_cur, key=lambda cc: min(p["total"] for p in by_cur[cc]))
+            choice = min(by_cur[cur], key=lambda p: p["total"])
+        if choice is None:
+            lines.append({"line": r["line"], "ident": r["ident"], "qty": r["qty"],
+                          "refs": r.get("refs"), "chosen": None, "note": "无报价"})
+            continue
+        lines.append({"line": r["line"], "ident": r["ident"], "qty": r["qty"],
+                      "refs": r.get("refs"),
+                      "chosen": {"source": choice["source"], "sku": choice.get("sku"),
+                                  "mpn": choice.get("mpn"), "currency": choice["currency"],
+                                  "unit": choice.get("unit"), "total": choice.get("total"),
+                                  "buy": choice.get("buy"), "stock_ok": choice.get("stock_ok"),
+                                  "url": choice.get("url")},
+                      "preferred_currency": choice["currency"] == prefer})
+        total += choice.get("total") or 0
+        key = (choice["source"], choice["currency"])
+        a = agg.setdefault(key, {"source": choice["source"], "currency": choice["currency"],
+                                 "lines": 0, "qty": 0, "total": 0.0, "url": choice.get("url")})
+        a["lines"] += 1
+        a["qty"] += r["qty"]
+        a["total"] += choice.get("total") or 0
+    return {"prefer": prefer,
+            "lines": lines,
+            "by_supplier": [{"source": k[0], "currency": k[1], "lines": v["lines"],
+                              "qty": v["qty"], "total": round(v["total"], 2), "url": v["url"]}
+                             for k, v in sorted(agg.items(), key=lambda kv: (kv[0][1], kv[0][0]))],
+            "total": round(total, 2)}
+
 def _print_bom_human(result: dict) -> int:
     rows = result["rows"]
     print(f"# BOM 报价（{result['summary']['lines']} 行料号，源: {', '.join(result['summary']['sources'])}）")
@@ -280,6 +325,32 @@ def _print_bom_human(result: dict) -> int:
     if not notes:
         print("  （每行均精确匹配，无补全提示）")
     print()
+    plan = result.get("plan")
+    if plan:
+        print()
+        print(f"# 最优采购计划（首选币种 {plan['prefer']}，每行一个最低价供应商）")
+        hdr = ["行", "料号", "数量", "采购源", "币种", "单价", "总额", "库存", "链接"]
+        trows = [hdr]
+        for ln in plan["lines"]:
+            ch = ln.get("chosen")
+            if not ch:
+                trows.append([str(ln["line"]), ln["ident"], str(ln["qty"]), "-", "-", "-", "-", "-", ln.get("note", "-")])
+                continue
+            stock = ("✓" if ch["stock_ok"] else "!") if ch["stock_ok"] is not None else "?"
+            trows.append([str(ln["line"]), ln["ident"], str(ln["qty"]), ch["source"], ch["currency"],
+                          "-" if ch["unit"] is None else f"{ch["unit"]:.4g}",
+                          "-" if ch["total"] is None else f"{ch["total"]:.2f}", stock,
+                          ch["url"] or "-"])
+        widths = [max(len(str(r[i])) for r in trows) for i in range(len(hdr))]
+        for row in trows:
+            print("  " + "  ".join(str(v).ljust(w) for v, w in zip(row, widths)).rstrip())
+        print(f"  计划合计: {plan['total']:.2f} {plan['prefer']}  （混合币种时仅按首选币种汇总）")
+        print("  按供应商:")
+        for s in plan["by_supplier"]:
+            print(f"    {s['source']:6} {s['currency']:4} {s['lines']} 行, {s['qty']} pcs, 合计 {s['total']:.2f} {s['currency']}")
+            if s.get("url"):
+                print(f"          直达: {s['url']}")
+        print()
     print("各供应商汇总（每行取该币种最低价的供应商）：")
     for s in result["summary"]["by_supplier"]:
         print(f"  {s['source']:6} {s['currency']:4}  {s['lines']} 行, {s['qty']} pcs, 合计 {s['total']:.2f} {s['currency']}")
@@ -303,6 +374,9 @@ def cmd_bom(args) -> int:
         return 2
     result = quote_bom(rows, sources=args.sources.split(",") if args.sources else None,
                        workers=args.workers)
+    if getattr(args, "plan", False):
+        plan = build_plan(result, prefer=getattr(args, "plan_currency", "CNY") or "CNY")
+        result["plan"] = plan
     if args.json:
         json.dump(result, sys.stdout, ensure_ascii=False, indent=1)
         print()
