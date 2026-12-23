@@ -1,0 +1,21 @@
+﻿# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# comphunter runtime products
+datasheets/
+boms/
+*.csv.tmp
+
+# Editors / system
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Local test scripts
+work_*.py
+webui_check*.js
