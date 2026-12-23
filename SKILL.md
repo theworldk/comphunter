@@ -90,7 +90,7 @@ py -m comphunter history --kind search,part --limit 50  # 只看检索/查价；
 
 ### Web UI
 
-`py -m comphunter webui` 启动本地服务（默认 http://127.0.0.1:8765，自动开浏览器）。五个 Tab 对应 `search/part/compare/params/bom`，全部走同一引擎；内部 JSON 接口 `/api/search /api/part /api/compare /api/params /api/bom` 也可供脚本调用。`--no-browser` 只起服务不开浏览器，`--port` 改端口。
+`py -m comphunter webui` 启动本地服务（默认 http://127.0.0.1:8765，自动开浏览器）。七个 Tab 对应 `search/part/compare/params/bom` + **收藏 ⭐ / 历史 🕘**，全部走同一引擎；浏览器里的检索/查价/比价/参数/BOM 同样自动写查询历史。收藏 Tab 可加料号（自动抓价格快照+备注）、一键并发刷新实时价、删除；历史 Tab 可过滤/清空。内部 JSON 接口 `/api/search /api/part /api/compare /api/params /api/bom /api/favorites /api/favorite/add /api/favorite/remove /api/favorites/prices /api/history /api/history/clear` 也可供脚本调用。`--no-browser` 只起服务不开浏览器，`--port` 改端口。
 
 ## 数据源
 

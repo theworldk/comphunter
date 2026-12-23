@@ -16,8 +16,10 @@ import sys
 import threading
 import urllib.parse
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import store
 from .cli import DEFAULTS, resolve_part
 from .compare import DEFAULT_USD_CNY, compare
 from .search import by_params, search as search_all
@@ -30,6 +32,14 @@ def _esc(v):
     return html.escape(str(v)) if v is not None else ""
 
 
+def _record(kind, query, extra=None):
+    """记录查询历史日志（尽力而为，绝不中断主流程）。"""
+    try:
+        store.record_history(kind, query, extra or {})
+    except Exception:
+        pass
+
+
 # ----------------------------------------------------------------------------
 # API handlers（返回可 JSON 序列化的 dict/list）
 # ----------------------------------------------------------------------------
@@ -38,12 +48,14 @@ def _api_search(q: dict) -> dict:
     kw = (q.get("q") or "").strip()
     src = (q.get("source") or "lceda").strip()
     limit = min(int(q.get("limit") or 10), 50)
+    _record("search", kw, {"source": src, "limit": limit})
     return search_all(kw, sources=[src], limit=limit)
 
 
 def _api_part(q: dict) -> dict:
     ident = (q.get("id") or "").strip()
     qtys = [int(x) for x in re_split_int(q.get("qty"))]
+    _record("part", ident, {"qty": ",".join(str(x) for x in qtys)})
     return resolve_part(ident, None, qtys)
 
 
@@ -51,6 +63,7 @@ def _api_compare(q: dict) -> dict:
     ident = (q.get("id") or "").strip()
     qtys = [int(x) for x in re_split_int(q.get("qtys"))] or [1, 10, 100, 1000]
     force = (q.get("force_cny") or "").lower() in ("1", "true", "yes", "on")
+    _record("compare", ident, {"qty": ",".join(str(x) for x in qtys)})
     out = resolve_part(ident, None, [])
     records = out.get("records") or []
     if not records:
@@ -77,6 +90,7 @@ def _api_params(q: dict) -> dict:
         else:
             conds[part] = ""
     # 把空值条件当作"存在即通过"：改为普通包含查询由 UI 提示
+    _record("params", kw, {"require": require, "limit": limit})
     return by_params(kw, conds, limit=limit)
 
 
@@ -91,6 +105,7 @@ def _api_bom(q: dict, raw_body: bytes = b"") -> dict:
     if not rows:
         return {"error": "no rows", "summary": {"lines": 0, "by_supplier": [], "by_currency_best": []},
                 "rows": [], "errors": {}}
+    _record("bom", rows[0].get("ident") or "", {"lines": len(rows)})
     result = quote_bom(rows)
     result["_input_rows"] = len(rows)
     return result
@@ -101,6 +116,61 @@ def re_split_int(s: str):
     if not s:
         return []
     return [x for x in re.split(r"[,，;；\s]+", str(s)) if x]
+
+
+# ---------------- 收藏 / 查询历史 API ----------------
+
+def _api_favorites(q: dict) -> dict:
+    return {"favorites": store.list_favorites()}
+
+
+def _api_favorite_add(q: dict) -> dict:
+    ident = (q.get("id") or "").strip()
+    if not ident:
+        return {"error": "id 必填（C 号或型号）"}
+    note = (q.get("note") or "").strip()
+    try:
+        out = resolve_part(ident, None, [1])     # 尽力抓当前价格/链接做快照
+    except Exception as e:
+        out = {"query": ident, "records": [], "errors": {"resolve": str(e)}}
+    res = store.add_favorite(ident, note=note, snapshot=out)
+    return {"created": res["created"], "favorite": res["entry"],
+            "errors": (out or {}).get("errors", {})}
+
+
+def _api_favorite_remove(q: dict) -> dict:
+    ident = (q.get("id") or "").strip()
+    if not ident:
+        return {"error": "id 必填"}
+    return {"id": ident, "removed": store.remove_favorite(ident)}
+
+
+def _api_favorites_prices(q: dict) -> dict:
+    qtys = [int(x) for x in re_split_int(q.get("qty"))] or [1]
+    favs = store.list_favorites()
+    if not favs:
+        return {"favorites": [], "qtys": qtys, "rows": []}
+    rows = []
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        futs = {ex.submit(resolve_part, e["id"], None, qtys): e for e in favs}
+        for f, e in futs.items():
+            try:
+                out = f.result()
+            except Exception:
+                out = None
+            store.add_favorite(e["id"], snapshot=out)   # 顺手刷新收藏快照
+            rows.append({"favorite": store.get_favorite(e["id"]),
+                         "records": (out or {}).get("records", []) if out else [],
+                         "errors": (out or {}).get("errors", {}) if out else {}})
+    return {"favorites": store.list_favorites(), "qtys": qtys, "rows": rows}
+
+
+def _api_history(q: dict) -> dict:
+    import re
+    limit = min(int(q.get("limit") or 20), 200)
+    kinds = [k.strip() for k in re.split(r"[,，\s]+", q.get("kinds") or "") if k.strip()] or None
+    return {"entries": store.list_history(limit, kinds),
+            "counts": store.history_count_by_kind()}
 
 
 # ----------------------------------------------------------------------------
@@ -152,6 +222,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(_api_params(query))
             if path == "/api/bom":
                 return self._send_json(_api_bom(query))
+            if path == "/api/favorites":
+                return self._send_json(_api_favorites(query))
+            if path == "/api/favorite/add":
+                return self._send_json(_api_favorite_add(query))
+            if path == "/api/favorite/remove":
+                return self._send_json(_api_favorite_remove(query))
+            if path == "/api/favorites/prices":
+                return self._send_json(_api_favorites_prices(query))
+            if path == "/api/history":
+                return self._send_json(_api_history(query))
+            if path == "/api/history/clear":
+                return self._send_json({"cleared": store.clear_history()})
             if path == "/api/health":
                 return self._send_json({"ok": True, "service": "comphunter", "sources": DEFAULTS})
             self._send_json({"error": "not found"}, 404)
@@ -265,6 +347,9 @@ HTML_TEMPLATE = """<!doctype html>
   .errbox { background:rgba(248,113,113,.12); border:1px solid var(--err);
             color:var(--err); padding:10px 14px; border-radius:8px; margin-top:10px; }
   .best { background:rgba(52,211,153,.08); }
+  .mini { background:transparent; border:1px solid var(--line); color:var(--fg);
+          border-radius:6px; cursor:pointer; padding:2px 9px; font-size:12px; }
+  .mini:hover { border-color:var(--acc); color:var(--acc); }
 </style>
 </head>
 <body>
@@ -278,6 +363,8 @@ HTML_TEMPLATE = """<!doctype html>
   <button data-tab="compare">⚖️ 价格比对</button>
   <button data-tab="params">🧬 参数检索</button>
   <button data-tab="bom">📋 BOM 报价</button>
+  <button data-tab="fav">⭐ 收藏</button>
+  <button data-tab="hist">🕘 历史</button>
 </nav>
 <main>
 
@@ -354,6 +441,35 @@ HTML_TEMPLATE = """<!doctype html>
   <div id="r-bom"></div>
 </section>
 
+<section class="tab" id="tab-fav">
+  <div class="card">
+    <div class="row">
+      <input type="text" id="f-id" placeholder="收藏料号：C 编号或型号，如 C8734 / STM32F103C8T6">
+      <input type="text" id="f-note" placeholder="备注（可选），如 主力MCU">
+      <button class="go" id="f-add">⭐ 收藏</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <input type="text" id="f-qty" value="1,100,1000" placeholder="刷新数量档位(逗号分隔)">
+      <button class="go" id="f-refresh">🔄 刷新实时价格</button>
+    </div>
+    <div class="muted" style="margin-top:6px">收藏自动保存价格/库存/购买链接快照到 ~/.comphunter（可配 COMPHUNTER_DATA_DIR 改目录）；下次打开直接看，也可一键并发刷新实时价。</div>
+  </div>
+  <div id="r-fav"></div>
+</section>
+
+<section class="tab" id="tab-hist">
+  <div class="card">
+    <div class="row">
+      <input type="text" id="h-kinds" placeholder="类型过滤，如 search,part（留空=全部）">
+      <input type="number" id="h-limit" value="20" min="1" max="200">
+      <button class="go" id="h-go">查看</button>
+      <button class="go" id="h-clear" style="background:#475569">🗑 清空</button>
+    </div>
+    <div class="muted" style="margin-top:6px">检索/料号查询/比价/参数/BOM 都会自动记录（浏览器里操作同样记日志），方便复用上次检索条件。</div>
+  </div>
+  <div id="r-hist"></div>
+</section>
+
 </main>
 <script>
 "use strict";
@@ -364,6 +480,8 @@ nav.addEventListener("click", e => {
   document.querySelectorAll("nav button").forEach(x=>x.classList.remove("active"));
   document.querySelectorAll("section.tab").forEach(x=>x.classList.remove("active"));
   b.classList.add("active"); $("tab-"+b.dataset.tab).classList.add("active");
+  if(b.dataset.tab==="fav") renderFav();
+  if(b.dataset.tab==="hist") renderHist();
 });
 async function api(path, params, body){
   const url = "/api/"+path+(params?"?"+new URLSearchParams(params):"");
@@ -382,14 +500,16 @@ $("s-go").onclick = async () => {
   try {
     const d = await api("search", {q:$("s-q").value, source:$("s-source").value, limit:$("s-limit").value});
     if(!d.records || !d.records.length){ box.innerHTML = errBox("无结果："+JSON.stringify(d.errors||{})); return; }
-    let t = '<table><tr><th>源</th><th>C号</th><th>型号</th><th>品牌</th><th>封装</th><th>阶梯价</th><th>购买</th></tr>';
+    let t = '<table><tr><th>源</th><th>C号</th><th>型号</th><th>品牌</th><th>封装</th><th>阶梯价</th><th>购买</th><th>收藏</th></tr>';
     for(const r of d.records){
       const pb = (r.price_breaks||[]).slice(0,5).map(b=>b.qty+"@"+b.price).join(" ");
       t += `<tr><td>${esc(r.source)}</td><td>${esc(r.sku)}</td><td>${esc(r.mpn)}</td>
         <td>${esc(r.brand)}</td><td>${esc(r.package)}</td><td>${esc(pb)}</td>
-        <td>${r.url?`<a href="${esc(r.url)}" target="_blank" rel="noopener">直达购买 ↗</a>`:"-"}</td></tr>`;
+        <td>${r.url?`<a href="${esc(r.url)}" target="_blank" rel="noopener">直达购买 ↗</a>`:"-"}</td>
+        <td><button class="mini" data-fav="${esc(r.sku)}">⭐</button></td></tr>`;
     }
     box.innerHTML = `<div class="muted">共 ${d.records.length} 条</div>` + t;
+    box.querySelectorAll("button[data-fav]").forEach(b=>b.onclick=()=>quickFav(b.dataset.fav));
   } catch(e){ box.innerHTML = errBox(e.message); }
 };
 
@@ -399,7 +519,7 @@ $("p-go").onclick = async () => {
   try {
     const d = await api("part", {id:$("p-id").value, qty:$("p-qty").value});
     if(!d.records || !d.records.length){ box.innerHTML = errBox("未找到："+JSON.stringify(d.errors||{})); return; }
-    let t = '<table><tr><th>源</th><th>C号</th><th>型号</th><th>品牌</th><th>封装</th><th>库存</th><th>币种</th><th>采购价</th><th>手册</th><th>购买</th></tr>';
+    let t = '<table><tr><th>源</th><th>C号</th><th>型号</th><th>品牌</th><th>封装</th><th>库存</th><th>币种</th><th>采购价</th><th>手册</th><th>购买</th><th>收藏</th></tr>';
     for(const r of d.records){
       const aq = (r.at_qty||[]).map(a=>`${a.qty}个=${money(a.unit)}${esc(r.currency)}`).join(" ");
       t += `<tr><td>${esc(r.source)}</td><td>${esc(r.sku)}</td><td>${esc(r.mpn)}</td>
@@ -407,9 +527,11 @@ $("p-go").onclick = async () => {
         <td>${esc(r.currency)}<br><span class="muted">${esc(r.tax||"")}</span></td>
         <td>${esc(aq)}</td>
         <td>${r.datasheet?`<a href="${esc(r.datasheet)}" target="_blank" rel="noopener">PDF↗</a>`:"-"}</td>
-        <td>${r.url?`<a href="${esc(r.url)}" target="_blank" rel="noopener">购买 ↗</a>`:"-"}</td></tr>`;
+        <td>${r.url?`<a href="${esc(r.url)}" target="_blank" rel="noopener">购买 ↗</a>`:"-"}</td>
+        <td><button class="mini" data-fav="${esc(r.sku)}">⭐</button></td></tr>`;
     }
     box.innerHTML = t;
+    box.querySelectorAll("button[data-fav]").forEach(b=>b.onclick=()=>quickFav(b.dataset.fav));
   } catch(e){ box.innerHTML = errBox(e.message); }
 };
 
@@ -467,6 +589,102 @@ $("m-go").onclick = async () => {
       box.innerHTML += `<div style="margin-top:10px"><span class="muted">参数不满足的候选：</span>${u}</div>`;
     }
   } catch(e){ box.innerHTML = errBox(e.message); }
+};
+
+/* ---------- 收藏 ---------- */
+async function quickFav(id){
+  try {
+    const d = await api("favorite/add", {id});
+    alert(d.created ? ("已收藏 " + id) : ("已在收藏中：" + id));
+  } catch(e){ alert("收藏失败：" + e.message); }
+}
+async function renderFav(){
+  const box = $("r-fav"); box.innerHTML = '<span class="muted">加载中…</span>';
+  try {
+    const d = await api("favorites");
+    const favs = d.favorites||[];
+    if(!favs.length){ box.innerHTML = '<div class="muted">暂无收藏。在检索/料号查询结果里点 ⭐，或在下方输入料号点“⭐ 收藏”。</div>'; return; }
+    let t = '<table><tr><th>ID</th><th>型号</th><th>品牌</th><th>封装</th><th>参考单价</th><th>币种</th><th>库存</th><th>备注</th><th>操作</th></tr>';
+    for(const e of favs){
+      t += `<tr><td>${esc(e.id)}</td>
+        <td>${e.url?`<a href="${esc(e.url)}" target="_blank" rel="noopener">${esc(e.mpn||e.id)} ↗</a>`:esc(e.mpn||"-")}</td>
+        <td>${esc(e.brand||"")}</td><td>${esc(e.package||"")}</td>
+        <td>${e.price1==null?"-":money(e.price1)}</td><td>${esc(e.currency||"")}</td>
+        <td>${esc(e.stock==null?"":e.stock)}</td><td>${esc(e.note||"")}</td>
+        <td><button class="mini" data-rm="${esc(e.id)}">🗑 删除</button></td></tr>`;
+    }
+    box.innerHTML = t;
+    box.querySelectorAll("button[data-rm]").forEach(b=>b.onclick=async ()=>{
+      try { await api("favorite/remove", {id:b.dataset.rm}); renderFav(); }
+      catch(e){ alert(e.message); }
+    });
+  } catch(e){ box.innerHTML = errBox(e.message); }
+}
+$("f-add").onclick = async () => {
+  const id = $("f-id").value.trim(); if(!id){ alert("请输入料号"); return; }
+  const btn = $("f-add"); btn.disabled = true; btn.textContent = "收藏中…";
+  try {
+    const d = await api("favorite/add", {id, note:$("f-note").value});
+    if(d.created){ $("f-id").value = ""; $("f-note").value = ""; }
+    else alert("已在收藏中：" + id);
+    renderFav();
+  } catch(e){ alert("收藏失败：" + e.message); renderFav(); }
+  finally { btn.disabled = false; btn.textContent = "⭐ 收藏"; }
+};
+$("f-refresh").onclick = async () => {
+  const btn = $("f-refresh"), box = $("r-fav");
+  btn.disabled = true; btn.textContent = "刷新中…";
+  box.innerHTML = '<span class="muted">并发刷新各收藏实时价（约数秒）…</span>';
+  try {
+    const d = await api("favorites/prices", {qty:$("f-qty").value});
+    const qtys = d.qtys||[1]; const rows = d.rows||[];
+    if(!rows.length){ box.innerHTML = '<div class="muted">暂无收藏。</div>'; return; }
+    let t = '<table><tr><th>收藏</th><th>源</th><th>SKU/型号</th><th>币种</th>' +
+            qtys.map(q=>`<th>${esc(q)}个</th>`).join("") + '<th>库存</th><th>购买</th></tr>';
+    for(const row of rows){
+      const fav = row.favorite||{}; const recs = row.records||[];
+      if(!recs.length){
+        t += `<tr><td>${esc(fav.id)}</td><td colspan="99" class="err">未取到价格：${esc(JSON.stringify(row.errors||{}))}</td></tr>`;
+        continue;
+      }
+      recs.forEach((r,i)=>{
+        const aqs = (r.at_qty||[]).map(a=>a.unit==null?"-":money(a.unit));
+        t += `<tr>${i===0?`<td rowspan="${recs.length}">${fav.url?`<a href="${esc(fav.url)}" target="_blank" rel="noopener">${esc(fav.id)} ↗</a>`:esc(fav.id)}</td>`:""}
+          <td>${esc(r.source)}</td><td>${esc(r.sku)} ${esc(r.mpn||"")}</td><td>${esc(r.currency)}</td>
+          ${aqs.map(a=>`<td>${a}</td>`).join("")}
+          <td>${esc(r.stock==null?"":r.stock)}</td>
+          <td>${r.url?`<a href="${esc(r.url)}" target="_blank" rel="noopener">购买 ↗</a>`:"-"}</td></tr>`;
+      });
+    }
+    box.innerHTML = t;
+  } catch(e){ box.innerHTML = errBox(e.message); }
+  finally { btn.disabled = false; btn.textContent = "🔄 刷新实时价格"; }
+};
+
+/* ---------- 查询历史 ---------- */
+async function renderHist(){
+  const box = $("r-hist"); box.innerHTML = '<span class="muted">加载中…</span>';
+  try {
+    const d = await api("history", {limit:$("h-limit").value, kinds:$("h-kinds").value});
+    const es = d.entries||[];
+    if(!es.length){ box.innerHTML = '<div class="muted">暂无历史记录。</div>'; return; }
+    let t = '<table><tr><th>时间</th><th>类型</th><th>查询词</th><th>详情</th></tr>';
+    for(const e of es){
+      const ex = e.extra||{};
+      let detail = ex.source ? ("源="+ex.source) : "";
+      if(ex.qty) detail += (detail?"　":"") + "数量=" + ex.qty;
+      if(ex.lines) detail += (detail?"　":"") + "行数=" + ex.lines;
+      t += `<tr><td>${esc(e.ts)}</td><td>${esc(e.kind)}</td><td>${esc(e.query)}</td><td>${esc(detail)}</td></tr>`;
+    }
+    const counts = Object.entries(d.counts||{}).map(([k,v])=>`${esc(k)}=${v}`).join("　");
+    box.innerHTML = `<div class="muted">共 ${es.length} 条${counts?"　|　"+counts:""}</div>` + t;
+  } catch(e){ box.innerHTML = errBox(e.message); }
+}
+$("h-go").onclick = renderHist;
+$("h-clear").onclick = async () => {
+  if(!confirm("确定清空全部查询历史？")) return;
+  try { await api("history/clear"); renderHist(); }
+  catch(e){ alert("清空失败：" + e.message); }
 };
 
 /* ---------- BOM 报价 ---------- */

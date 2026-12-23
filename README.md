@@ -22,7 +22,7 @@
 | 参数选型 | "Cortex-M3、IO≥30、LQFP-48、3 个串口" 筛出候选 | `params` |
 | 数据手册 | 自动解析并下载 PDF（支持直接传 URL） | `datasheet` |
 | BOM 批量报价 | CSV/TSV 文件、内联文本或 stdin 批量报价，按供应商汇总 | `bom` |
-| Web UI | 本地浏览器界面，五合一可视化操作 | `webui` |
+| Web UI | 本地浏览器界面：检索/查询/比价/参数/BOM/收藏/历史 七合一 | `webui` |
 | 收藏常用料号 | 收藏并缓存价格快照+备注，`favorite show` 一键刷新实时价 | `favorite` |
 | 查询历史 | 检索/查价自动记日志，可过滤复用上次条件 | `history` |
 | 健康检查 | 每个数据源是否可用 | `check` |
@@ -111,7 +111,7 @@ py -m comphunter bom "STM32F103C8T6,100`nAMS1117-3.3,20"
 Get-Content boms\清单.csv | py -m comphunter bom -
 py -m comphunter bom boms\清单.csv --json
 
-# Web UI（浏览器界面：检索/查询/比价/参数/BOM）
+# Web UI（浏览器界面：检索/查询/比价/参数/BOM/收藏/历史）
 py -m comphunter webui                # 自动打开浏览器 http://127.0.0.1:8765
 py -m comphunter webui --port 9000 --no-browser
 
@@ -247,7 +247,7 @@ py -m comphunter part STM32F103C8T6 --sources lceda,lcsc,jlc,mouser,digikey
         │  cli.py       命令行入口 + 人类可读表格/JSON      │
         │  mcp_server.py MCP stdio 服务器（11 个工具）      │
         │  store.py     查询历史 + 收藏（~/.comphunter）     │
-        │  webui.py     浏览器界面（stdlib HTTP + 5 个 API） │
+        │  webui.py     浏览器界面（stdlib HTTP + 11 个 API） │
         │  search.py    多源并发检索 + 参数筛选（中文别名）   │
         │  compare.py   同数量对齐 + 分币种最低价比对        │
         │  bom.py       BOM 解析(CSV/TSV/GBK) + 批量报价     │
