@@ -24,6 +24,7 @@ from . import store
 from .compare import DEFAULT_USD_CNY, compare
 from .search import by_params, search as search_all
 from .sources import SOURCES
+from .bom import parse_bom, quote_bom
 from .sources.common import NotConfigured, SourceError, at_qty, is_lcsc_code
 
 PROTOCOL_VERSION = "2024-11-05"
@@ -291,6 +292,20 @@ def _tool_history(params: dict) -> dict:
             "counts": store.history_count_by_kind()}
 
 
+def _tool_bom(params: dict) -> dict:
+    """整张 BOM 清单批量报价：逐行多源比价 + 供应商汇总，C 号自动补全精确型号。"""
+    text = str(params.get("text") or "").strip()
+    if not text:
+        return {"error": "text 必填：粘贴 BOM 文本（CSV/TSV，每行 料号,数量,位号，如 STM32F103C8T6,100,U1）"}
+    rows = parse_bom(text)
+    if not rows:
+        return {"error": "未解析到任何料号，支持 CSV/TSV，列名如 mpn,型号 / qty,数量 / refs,位号"}
+    _record("bom", rows[0].get("ident") or "", {"lines": len(rows)})
+    result = quote_bom(rows)
+    return {"lines": len(result["rows"]), "rows": result["rows"],
+            "summary": result["summary"], "errors": result["errors"]}
+
+
 # ---------------- MCP plumbing ----------------
 TOOLS = [
     {"name": "search_components",
@@ -355,6 +370,11 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "limit": {"type": "integer", "default": 20},
          "kinds": {"type": "array", "items": {"type": "string"}, "description": "如 ['search','part']"}}}},
+    {"name": "quote_bom",
+     "description": "BOM 批量报价：粘贴整张元器件清单（CSV/TSV，每行 料号,数量,位号；可直接贴 Excel 复制的表格），逐行多源比价并汇总各供应商总额。C 号或完整型号会自动补全精确型号；含糊型号会列出候选供选择。",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "BOM 文本，如 STM32F103C8T6,100,U1\nC8734,50,U2\nAMS1117-3.3,20,U3"}},
+         "required": ["text"]}},
 ]
 
 
@@ -369,7 +389,7 @@ def _handle(method: str, params: dict) -> dict:
               "get_datasheet": _tool_datasheet, "check_sources": _tool_check,
               "favorite_add": _tool_favorite_add, "favorite_list": _tool_favorite_list,
               "favorite_remove": _tool_favorite_remove, "favorite_prices": _tool_favorite_prices,
-              "history": _tool_history}.get(name)
+              "history": _tool_history, "quote_bom": _tool_bom}.get(name)
         if not fn:
             return {"content": [{"type": "text", "text": f"未知工具: {name}"}], "isError": True}
         try:

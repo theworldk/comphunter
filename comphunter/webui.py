@@ -23,7 +23,7 @@ from . import store
 from .cli import DEFAULTS, resolve_part
 from .compare import DEFAULT_USD_CNY, compare
 from .search import by_params, search as search_all
-from .bom import parse_bom, quote_bom
+from .bom import parse_bom, parse_xlsx, quote_bom, rows_from_input
 
 PAGE = None
 
@@ -95,16 +95,30 @@ def _api_params(q: dict) -> dict:
 
 
 def _api_bom(q: dict, raw_body: bytes = b"") -> dict:
+    empty = {"error": "empty", "summary": {"lines": 0, "by_supplier": [], "by_currency_best": []},
+             "rows": [], "errors": {}}
+    if raw_body and raw_body[:4] == b"PK\x03\x04":     # xlsx 二进制
+        try:
+            rows = parse_xlsx(raw_body)
+        except Exception as e:                          # noqa: BLE001
+            empty["error"] = f"xlsx 解析失败: {e}"
+            return empty
+        if not rows:
+            return empty
+        _record("bom", rows[0].get("ident") or "", {"lines": len(rows), "fmt": "xlsx"})
+        result = quote_bom(rows)
+        result["_input_rows"] = len(rows)
+        result["_fmt"] = "xlsx"
+        return result
     text = (q.get("text") or "").strip()
     if not text and raw_body:
         text = raw_body.decode("utf-8", "replace").strip()
     if not text:
-        return {"error": "empty", "summary": {"lines": 0, "by_supplier": [], "by_currency_best": []},
-                "rows": [], "errors": {}}
+        return empty
     rows = parse_bom(text)
     if not rows:
-        return {"error": "no rows", "summary": {"lines": 0, "by_supplier": [], "by_currency_best": []},
-                "rows": [], "errors": {}}
+        empty["error"] = "no rows"
+        return empty
     _record("bom", rows[0].get("ident") or "", {"lines": len(rows)})
     result = quote_bom(rows)
     result["_input_rows"] = len(rows)
@@ -244,6 +258,8 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urllib.parse.urlsplit(self.path)
         if parsed.path == "/api/bom":
             body = self._read_body()
+            if body[:4] == b"PK\x03\x04":            # xlsx 二进制直接交给解析器
+                return self._send_json(_api_bom({}, raw_body=body))
             # 支持 urlencoded 表单(text=...) 或原始文本
             q = {}
             if body:
@@ -433,10 +449,14 @@ HTML_TEMPLATE = """<!doctype html>
 
 <section class="tab" id="tab-bom">
   <div class="card">
-    <label>粘贴 BOM（CSV/TSV，列：料号,数量,位号；表头可选，如 mpn,qty,refs）</label>
+    <label>粘贴 BOM（从 Excel/CSV 直接复制粘贴即可，列：料号,数量,位号；表头可选，如 mpn,qty,refs）</label>
     <textarea id="b-text" placeholder="型号,数量,位号&#10;STM32F103C8T6,100,U1&#10;AMS1117-3.3,20,U2&#10;C8734,40,U3"></textarea>
-    <button class="go" id="b-go" style="margin-top:10px">批量报价</button>
-    <div class="muted" style="margin-top:6px">按行取每料号多源最低价，汇总各供应商总额（分币种，不混比）。</div>
+    <div class="row" style="margin-top:10px">
+      <input type="file" id="b-file" accept=".xlsx,.xlsm,.csv,.txt" style="flex:2">
+      <button class="go" id="b-load" style="flex:0 0 auto;background:#475569">📂 读取文件报价</button>
+      <button class="go" id="b-go" style="flex:0 0 auto">批量报价</button>
+    </div>
+    <div class="muted" style="margin-top:6px">.xlsx/.csv/.txt 可直接上传；粘贴 Excel 复制内容自动按 Tab 解析。料号写 C 号（如 C8734）或完整型号+封装报价最准；含糊型号会列出候选供选择。</div>
   </div>
   <div id="r-bom"></div>
 </section>
@@ -688,34 +708,65 @@ $("h-clear").onclick = async () => {
 };
 
 /* ---------- BOM 报价 ---------- */
-$("b-go").onclick = async () => {
+function renderBom(d, box){
+  if(d.error){ box.innerHTML = errBox(d.error==="empty"?"请先粘贴 BOM 文本或选择文件":d.error); return; }
+  const rows = d.rows||[];
+  let t = '<table><tr><th>行</th><th>料号</th><th>解析型号(自动补全)</th><th>数量</th><th>位号</th><th>源</th><th>币种</th><th>单价</th><th>总额</th><th>购买</th></tr>';
+  for(const r of rows){
+    const res = r.resolved||{};
+    const resCell = res.mpn
+      ? esc(res.mpn) + (res.brand||res.package?`<br><span class="muted">${esc(res.brand||"")} ${esc(res.package||"")}</span>`:"")
+      : '<span class="warn">未解析</span>';
+    if(!r.picks || !r.picks.length){
+      t += `<tr><td>${r.line}</td><td>${esc(r.ident)}</td><td>${resCell}</td><td>${r.qty}</td><td>${esc(r.refs||"")}</td><td colspan="5" class="err">未解析</td></tr>`;
+      continue;
+    }
+    for(const pk of r.picks){
+      t += `<tr><td>${r.line}</td><td>${esc(r.ident)}</td><td>${resCell}</td><td>${r.qty}</td><td>${esc(r.refs||"")}</td>
+        <td>${esc(pk.source)}</td><td>${esc(pk.currency)}</td>
+        <td>${money(pk.unit)}</td><td>${money(pk.total)}</td>
+        <td>${pk.url?`<a href="${esc(pk.url)}" target="_blank" rel="noopener">购买 ↗</a>`:"-"}</td></tr>`;
+    }
+  }
+  t += "</table>";
+  let warn = "";
+  for(const r of rows){
+    if((!r.picks || !r.picks.length) && r.candidates && r.candidates.length){
+      warn += `<div class="warn" style="margin:6px 0">⚠ 第 ${r.line} 行 <b>${esc(r.ident)}</b> 未精确匹配，候选：` +
+        r.candidates.slice(0,8).map(x=>`<span class="tag">${esc(x.sku)} ${esc(x.mpn||"")} (${esc(x.brand||"")})</span>`).join(" ") +
+        ` — 改用 C 号或完整型号+封装可精确报价。</div>`;
+    }
+  }
+  let s = "<h4>供应商汇总（每行取该币种最低价的供应商）</h4>";
+  for(const x of (d.summary.by_supplier||[])){
+    s += `<div>${esc(x.source)} ${esc(x.currency)}：${x.lines} 行 / ${x.qty} pcs，合计 <b>${money(x.total)} ${esc(x.currency)}</b> ` +
+         (x.url?`<a href="${esc(x.url)}" target="_blank" rel="noopener">直达 ↗</a>`:"") + "</div>";
+  }
+  box.innerHTML = `<div class="muted">共 ${rows.length} 行${d._fmt==="xlsx"?"（来源：Excel 文件）":""}</div>` + t + warn + s +
+    '<div class="muted" style="margin-top:8px">说明：CNY 为立创含税价，USD 为不含税价；不同币种未折算，不直接比较。C 号/完整型号会自动补全精确型号。</div>';
+}
+async function bomQuote(payload){
   const box = $("r-bom"); box.innerHTML = '<span class="muted">批量报价中（多源并发，约数秒）…</span>';
   try {
-    const d = await api("bom", null, $("b-text").value);
-    if(d.error){ box.innerHTML = errBox(d.error==="empty"?"请先粘贴 BOM 文本":d.error); return; }
-    const rows = d.rows||[];
-    let t = '<table><tr><th>行</th><th>料号</th><th>数量</th><th>位号</th><th>源</th><th>币种</th><th>单价</th><th>总额</th><th>购买</th></tr>';
-    for(const r of rows){
-      if(!r.picks || !r.picks.length){
-        t += `<tr><td>${r.line}</td><td>${esc(r.ident)}</td><td>${r.qty}</td><td>${esc(r.refs||"")}</td><td colspan="5" class="err">未解析</td></tr>`;
-        continue;
-      }
-      for(const pk of r.picks){
-        t += `<tr><td>${r.line}</td><td>${esc(r.ident)}</td><td>${r.qty}</td><td>${esc(r.refs||"")}</td>
-          <td>${esc(pk.source)}</td><td>${esc(pk.currency)}</td>
-          <td>${money(pk.unit)}</td><td>${money(pk.total)}</td>
-          <td>${pk.url?`<a href="${esc(pk.url)}" target="_blank" rel="noopener">购买 ↗</a>`:"-"}</td></tr>`;
-      }
-    }
-    t += "</table>";
-    let s = "<h4>供应商汇总（每行取该币种最低价的供应商）</h4>";
-    for(const x of (d.summary.by_supplier||[])){
-      s += `<div>${esc(x.source)} ${esc(x.currency)}：${x.lines} 行 / ${x.qty} pcs，合计 <b>${money(x.total)} ${esc(x.currency)}</b> ` +
-           (x.url?`<a href="${esc(x.url)}" target="_blank" rel="noopener">直达 ↗</a>`:"") + "</div>";
-    }
-    box.innerHTML = `<div class="muted">共 ${rows.length} 行</div>` + t + s +
-      '<div class="muted" style="margin-top:8px">说明：CNY 为立创含税价，USD 为不含税价；不同币种未折算，不直接比较。</div>';
+    const d = await api("bom", null, payload);
+    renderBom(d, box);
   } catch(e){ box.innerHTML = errBox(e.message); }
+}
+$("b-go").onclick = () => bomQuote($("b-text").value);
+$("b-load").onclick = () => {
+  const f = ($("b-file").files||[])[0];
+  if(!f){ alert("请先选择 .xlsx/.csv/.txt 文件"); return; }
+  if(/[.]xlsx$|[.]xlsm$/i.test(f.name)){
+    const rd = new FileReader();
+    rd.onload = () => bomQuote(new Uint8Array(rd.result));
+    rd.onerror = () => alert("文件读取失败");
+    rd.readAsArrayBuffer(f);
+  } else {
+    const rd = new FileReader();
+    rd.onload = () => { $("b-text").value = rd.result; bomQuote(rd.result); };
+    rd.onerror = () => alert("文件读取失败");
+    rd.readAsText(f, "utf-8");
+  }
 };
 </script>
 </body>

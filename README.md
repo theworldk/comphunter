@@ -21,12 +21,12 @@
 | 价格比对 | 同数量对齐、分币种给最低价 + 购买链接 | `compare` |
 | 参数选型 | "Cortex-M3、IO≥30、LQFP-48、3 个串口" 筛出候选 | `params` |
 | 数据手册 | 自动解析并下载 PDF（支持直接传 URL） | `datasheet` |
-| BOM 批量报价 | CSV/TSV 文件、内联文本或 stdin 批量报价，按供应商汇总 | `bom` |
-| Web UI | 本地浏览器界面：检索/查询/比价/参数/BOM/收藏/历史 七合一 | `webui` |
+| BOM 批量报价 | CSV/TSV/**Excel(.xlsx)** 文件、内联文本或 stdin 批量报价，C 号自动补全精确型号，按供应商汇总 | `bom` |
+| Web UI | 本地浏览器界面：检索/查询/比价/参数/BOM(.xlsx 上传)/收藏/历史 七合一 | `webui` |
 | 收藏常用料号 | 收藏并缓存价格快照+备注，`favorite show` 一键刷新实时价 | `favorite` |
 | 查询历史 | 检索/查价自动记日志，可过滤复用上次条件 | `history` |
 | 健康检查 | 每个数据源是否可用 | `check` |
-| AI 接入 | 11 个 MCP 工具供任意 MCP 客户端调用 | `mcp` |
+| AI 接入 | 12 个 MCP 工具供任意 MCP 客户端调用 | `mcp` |
 
 实拍样例（真实输出）：
 
@@ -71,6 +71,39 @@ $ py -m comphunter params stm32f103 --require "CPU Core=Cortex-M3" "Number of I/
   - C8363  STM32F103TBU6
 ```
 
+```
+$ py -m comphunter bom 我的清单.xlsx          # Excel 文件直接报价（.csv/.tsv/.txt 同样支持）
+# BOM 报价（2 行料号，源: lceda, lcsc, jlc）
+行  料号             数量   源      币种   单价     总额      库存
+2  C8734          50   lceda  CNY  6.8    340.00  ✓
+2  C8734          50   lcsc   USD  1.117  55.87   ✓
+2  C8734          50   jlc    USD  1.107  55.35   ✓
+3  STM32F103C8T6  100  lceda  CNY  6.8    680.00  ✓
+3  STM32F103C8T6  100  lcsc   USD  1.117  111.74  ✓
+3  STM32F103C8T6  100  jlc    USD  1.107  110.70  ✓
+
+型号补全 / 提示：
+  第 2 行 C8734 -> STM32F103C8T6  (ST(意法半导体), LQFP-48(7x7))
+
+各供应商汇总（每行取该币种最低价的供应商）：
+  lceda  CNY   2 行, 150 pcs, 合计 1020.00 CNY
+       直达: https://item.szlcsc.com/9243.html
+  jlc    USD   2 行, 150 pcs, 合计 166.05 USD
+       直达: https://jlcpcb.com/partdetail/C8734
+```
+
+```
+$ py -m comphunter bom "u-blox NEO-M8N,5"     # 含糊型号 -> 列出候选，提示改用 C 号
+# BOM 报价（1 行料号，源: lceda, lcsc, jlc）
+行  料号              数量  源  币种  单价  总额  库存
+1  u-blox NEO-M8N  5   -  -   -   -   无结果
+
+型号补全 / 提示：
+  ⚠ 第 1 行 u-blox NEO-M8N 未精确匹配，候选：
+      C6330769  NEO-M8N-0  (U-BLOX(优北罗))
+    提示：改用 C 号（如 C6330769）或完整型号+封装可精确报价。
+```
+
 ---
 
 ## 快速开始
@@ -105,13 +138,14 @@ py -m comphunter params stm32f103 --require "内核=Cortex-M3" "IO口数量>=30"
 py -m comphunter datasheet C8734 -o datasheets
 py -m comphunter datasheet "https://.../xxx.pdf" -o datasheets
 
-# BOM 批量报价（文件 / 内联文本 / stdin）
+# BOM 批量报价（文件 / 内联文本 / stdin；.csv/.tsv/.xlsx/.txt 均可，C 号自动补全精确型号）
 py -m comphunter bom boms/我的清单.csv
+py -m comphunter bom boms/我的清单.xlsx
 py -m comphunter bom "STM32F103C8T6,100`nAMS1117-3.3,20"
 Get-Content boms\清单.csv | py -m comphunter bom -
-py -m comphunter bom boms\清单.csv --json
+py -m comphunter bom boms\清单.xlsx --json
 
-# Web UI（浏览器界面：检索/查询/比价/参数/BOM/收藏/历史）
+# Web UI（浏览器界面：检索/查询/比价/参数/BOM(.xlsx 上传)/收藏/历史）
 py -m comphunter webui                # 自动打开浏览器 http://127.0.0.1:8765
 py -m comphunter webui --port 9000 --no-browser
 
@@ -154,7 +188,7 @@ Settings → MCP → Add server，类型选 `command`，命令同上。典型的
 }
 ```
 
-暴露的 11 个工具（检索/查价类工具会自动记录到查询历史）：
+暴露的 12 个工具（检索/查价/BOM 类工具会自动记录到查询历史）：
 
 | 工具 | 作用 |
 | --- | --- |
@@ -169,6 +203,7 @@ Settings → MCP → Add server，类型选 `command`，命令同上。典型的
 | `favorite_remove` | 取消收藏 |
 | `favorite_prices` | 刷新收藏的实时价格/库存（可指定 ids、qty 档位）|
 | `history` | 查询历史日志（按 kind 过滤）+ 按类型统计 |
+| `quote_bom` | 整张 BOM 清单批量报价（粘贴 CSV/TSV，每行 料号,数量,位号），逐行多源比价 + 供应商汇总，C 号自动补全精确型号 |
 
 协议健康检查：`py -m comphunter.mcp_server --check`。
 
@@ -245,12 +280,12 @@ py -m comphunter part STM32F103C8T6 --sources lceda,lcsc,jlc,mouser,digikey
         ┌──────────────────────────────┐
         │  comphunter 引擎（Python 标准库，零依赖）        │
         │  cli.py       命令行入口 + 人类可读表格/JSON      │
-        │  mcp_server.py MCP stdio 服务器（11 个工具）      │
+        │  mcp_server.py MCP stdio 服务器（12 个工具）      │
         │  store.py     查询历史 + 收藏（~/.comphunter）     │
         │  webui.py     浏览器界面（stdlib HTTP + 11 个 API） │
         │  search.py    多源并发检索 + 参数筛选（中文别名）   │
         │  compare.py   同数量对齐 + 分币种最低价比对        │
-        │  bom.py       BOM 解析(CSV/TSV/GBK) + 批量报价     │
+        │  bom.py       BOM 解析(CSV/TSV/xlsx/GBK) + C 号补全  │
         │  sources/     统一适配层 record/breaks/at_qty     │
         └───┬────────┬────────┬────────┬────────┬─────────┘
             ▼        ▼        ▼        ▼        ▼
@@ -281,7 +316,7 @@ outputs/comphunter/
 
 - [x] **v0.1 MVP**：三源免 key 检索/价格/库存/参数筛选/比价/数据手册 + CLI + MCP + Skill
 - [ ] 官方 API 适配：立创商城开放平台、Mouser/DigiKey 完整配 key 流程（已留接口）
-- [x] BOM 批量：CSV/TSV/内联文本批量报价 + 供应商汇总（`bom`）
+- [x] BOM 批量：CSV/TSV/Excel(xlsx) 文件批量报价 + C 号自动补全精确型号 + 供应商汇总（`bom`）
 - [x] 收藏与查询历史：常用料号收藏、一键刷新实时价、检索日志复用（`favorite` / `history`，数据存 `~/.comphunter`）
 - [ ] 汇率实时获取（当前 TTL 缓存，汇率默认 7.2 可配 `COMPHUNTER_USD_CNY`）
 - [x] Web UI：图形化选型与比价（`webui`）

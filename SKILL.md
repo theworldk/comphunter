@@ -42,7 +42,7 @@ Windows 也可以直接用 `bin\comphunter.cmd`。输出为 UTF-8，中文正常
 | **按参数筛选选型**（"Cortex-M3、IO≥30、LQFP-48、3 个 USART"）| `params`：先用关键词取候选，再用参数表过滤 |
 | 多商城比价 | `compare`：同数量对齐、分币种给最低价 + 购买链接；`--force-cny` 按汇率折算 |
 | 数据手册 | `datasheet` 下载 PDF 到本地，再读文件 |
-| BOM 批量报价（整单多料号）| `bom`：CSV/TSV/内联文本/文件/stdin，逐行多源取价 + 供应商汇总，`--json` 结构化输出 |
+| BOM 批量报价（整单多料号）| `bom`：CSV/TSV/**Excel(.xlsx)**/内联文本/stdin，逐行多源取价 + C 号自动补全精确型号 + 供应商汇总，`--json` 结构化输出 |
 | 图形化界面 | `webui`：浏览器 Tab（检索/查询/比价/参数/BOM），购买链接可点击 |
 | 收藏常用料号 | `favorite add <C号|型号> --note 备注`；`favorite show --qty 1,1000` 并发刷新实时价 |
 | 复用检索/查价条件 | `history`：search/part/compare/params/datasheet/bom 自动记日志，`--kind` 过滤、`--clear` 清空 |
@@ -62,15 +62,18 @@ Windows 也可以直接用 `bin\comphunter.cmd`。输出为 UTF-8，中文正常
 
 ### BOM 批量报价
 
-`bom` 接受三种输入：**文件路径**（CSV/TSV，UTF-8/GBK 自动识别）、**短横线 `-`**（读 stdin）、**内联文本**（不是文件就当文本解析）。列名支持 `mpn/part/型号/料号/C号…`、`qty/数量`、`refs/位号`；无表头时按"一列=料号、两列=料号+数量"推断。
+`bom` 接受三种输入：**文件路径**（CSV/TSV/**Excel .xlsx/.xlsm**，UTF-8/GBK 自动识别；xlsx 用 zipfile+xml 零依赖解析，取第一个工作表，支持共享/内联字符串与数字单元格）、**短横线 `-`**（读 stdin）、**内联文本**（不是文件就当文本解析，从 Excel 复制粘贴的 Tab 分隔内容也能直接解析）。列名支持 `mpn/part/型号/料号/C号…`、`qty/数量`、`refs/位号`；无表头时按"一列=料号、两列=料号+数量"推断。
 
 ```bash
 py -m comphunter bom "STM32F103C8T6,100`nAMS1117-3.3,20"          # 内联
+py -m comphunter bom boms\清单.xlsx                               # Excel 文件
 Get-Content boms\清单.csv | py -m comphunter bom -                # stdin
-py -m comphunter bom boms\清单.csv --json                         # 文件+JSON
+py -m comphunter bom boms\清单.xlsx --json                        # 文件+JSON
 ```
 
-输出：每行跨源报价（`picks`，含 `unit/total/buy/url`），`best` 为**分币种**最低价，`summary.by_supplier` 为各供应商合计、`summary.by_currency_best` 为分币种最优组合总额。同样遵循硬性规则——只报真实抓取结果，CNY/USD 不混比。
+输出：每行跨源报价（`picks`，含 `unit/total/buy/url`），`best` 为**分币种**最低价，`summary.by_supplier` 为各供应商合计、`summary.by_currency_best` 为分币种最优组合总额。
+
+**C 号/完整型号自动补全精确型号**：每行带 `resolved`（sku/mpn/brand/package）；文件只写 C 号（如 `C8734`）或完整型号+封装也能得到精确型号与跨源报价。**含糊型号不硬猜**：无法精确匹配时列出 `candidates` 候选（sku/mpn/brand）并提示改用 C 号，绝不悄悄替用户挑一个。同样遵循硬性规则——只报真实抓取结果，CNY/USD 不混比。
 
 ### 收藏与查询历史
 
@@ -90,7 +93,7 @@ py -m comphunter history --kind search,part --limit 50  # 只看检索/查价；
 
 ### Web UI
 
-`py -m comphunter webui` 启动本地服务（默认 http://127.0.0.1:8765，自动开浏览器）。七个 Tab 对应 `search/part/compare/params/bom` + **收藏 ⭐ / 历史 🕘**，全部走同一引擎；浏览器里的检索/查价/比价/参数/BOM 同样自动写查询历史。收藏 Tab 可加料号（自动抓价格快照+备注）、一键并发刷新实时价、删除；历史 Tab 可过滤/清空。内部 JSON 接口 `/api/search /api/part /api/compare /api/params /api/bom /api/favorites /api/favorite/add /api/favorite/remove /api/favorites/prices /api/history /api/history/clear` 也可供脚本调用。`--no-browser` 只起服务不开浏览器，`--port` 改端口。
+`py -m comphunter webui` 启动本地服务（默认 http://127.0.0.1:8765，自动开浏览器）。七个 Tab 对应 `search/part/compare/params/bom` + **收藏 ⭐ / 历史 🕘**，全部走同一引擎；浏览器里的检索/查价/比价/参数/BOM 同样自动写查询历史。BOM Tab 支持**上传 .xlsx/.csv/.txt 文件**（或直接粘贴 Excel 复制内容），表格带"解析型号(自动补全)"列，含糊型号会高亮候选提示。收藏 Tab 可加料号（自动抓价格快照+备注）、一键并发刷新实时价、删除；历史 Tab 可过滤/清空。内部 JSON 接口 `/api/search /api/part /api/compare /api/params /api/bom /api/favorites /api/favorite/add /api/favorite/remove /api/favorites/prices /api/history /api/history/clear` 也可供脚本调用（`/api/bom` 支持 xlsx 二进制上传）。`--no-browser` 只起服务不开浏览器，`--port` 改端口。
 
 ## 数据源
 
@@ -119,4 +122,4 @@ py -m comphunter history --kind search,part --limit 50  # 只看检索/查价；
 - `SchemaError`：上游接口改版。如实上报，不要用猜的数字硬凑。
 - `check` 任一源失败会非零退出；结果可疑时先跑 `check`。
 - 这些是非官方接口，仅供低频率交互使用；**不要循环抓取成千上万个料号**，注意限速与对方站点条款。
-- MCP 方式：`py -m comphunter mcp`（stdio JSON-RPC）。检索/查价类工具自动写日志；共 11 个工具：search_components / get_component / compare_prices / search_by_params / get_datasheet / check_sources / favorite_add / favorite_list / favorite_remove / favorite_prices / history。
+- MCP 方式：`py -m comphunter mcp`（stdio JSON-RPC）。检索/查价/BOM 类工具自动写日志；共 12 个工具：search_components / get_component / compare_prices / search_by_params / get_datasheet / check_sources / favorite_add / favorite_list / favorite_remove / favorite_prices / history / quote_bom。

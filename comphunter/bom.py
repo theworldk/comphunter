@@ -18,7 +18,9 @@ import json
 import os
 import re
 import sys
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
+from xml.etree import ElementTree as ET
 
 from .cli import DEFAULTS, resolve_part
 
@@ -45,6 +47,92 @@ def _sniff_delim(sample: str) -> str:
 
 def _norm(s: str) -> str:
     return re.sub(r"\s+", "", str(s or "")).lower()
+
+
+def _xlsx_col(ref: str) -> int:
+    """单元格引用（如 'C3'）-> 0 起始列号。"""
+    col = 0
+    for ch in ref:
+        if ch.isalpha():
+            col = col * 26 + (ord(ch.upper()) - 64)
+    return max(col - 1, 0)
+
+
+def parse_xlsx(data: bytes, default_qty: int = 1) -> list:
+    """解析 xlsx/xlsm 二进制为 BOM 行（零依赖：zipfile + xml）。
+
+    取第一个工作表；支持共享字符串 / 内联字符串 / 数字单元格；
+    转回 TSV 文本后复用 parse_bom 的表头/列名推断。
+    """
+    if data[:4] != b"PK\x03\x04":
+        raise ValueError("不是有效的 Excel(xlsx) 文件")
+    NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+    R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+    zf = zipfile.ZipFile(io.BytesIO(data))
+    try:
+        sheet_path = "xl/worksheets/sheet1.xml"
+        try:
+            wb = ET.fromstring(zf.read("xl/workbook.xml"))
+            rels = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            rid = next((s.attrib.get(R + "id") for s in wb.iter()
+                        if s.tag.endswith("}sheet")), None)
+            if rid:
+                target = next((rel.attrib.get("Target") for rel in rels.iter()
+                               if rel.tag.endswith("}Relationship")
+                               and rel.attrib.get("Id") == rid), None)
+                if target:
+                    sheet_path = "xl/" + target.lstrip("/")
+        except KeyError:
+            pass
+        shared = []
+        try:
+            ss = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            for si in ss.iter():
+                if si.tag.endswith("}si"):
+                    shared.append("".join(t.text or "" for t in si.iter()
+                                          if t.tag.endswith("}t")))
+        except KeyError:
+            pass
+        root = ET.fromstring(zf.read(sheet_path))
+        lines = []
+        for row in root.iter():
+            if not row.tag.endswith("}row"):
+                continue
+            cells, maxcol = {}, -1
+            for c in row.iter():
+                if not c.tag.endswith("}c"):
+                    continue
+                ref = c.attrib.get("r", "")
+                idx = _xlsx_col(ref) if ref else maxcol + 1
+                t = c.attrib.get("t", "")
+                v = c.find(NS + "v")
+                val = ""
+                if t == "s" and v is not None and v.text is not None:
+                    i = int(v.text)
+                    val = shared[i] if i < len(shared) else ""
+                elif t == "inlineStr":
+                    is_ = c.find(NS + "is")
+                    if is_ is not None:
+                        val = "".join(x.text or "" for x in is_.iter()
+                                      if x.tag.endswith("}t"))
+                elif v is not None:
+                    val = v.text or ""
+                cells[idx] = val
+                maxcol = max(maxcol, idx)
+            if cells:
+                lines.append("\t".join(cells.get(i, "") for i in range(maxcol + 1)))
+        if not lines:
+            raise ValueError("Excel 工作表为空或没有可解析的行")
+        return parse_bom("\n".join(lines), default_qty=default_qty)
+    finally:
+        zf.close()
+
+
+def rows_from_input(raw: bytes, default_qty: int = 1) -> list:
+    """统一入口：xlsx 二进制 -> parse_xlsx；文本 -> 自动识别编码后 parse_bom。"""
+    if raw[:4] == b"PK\x03\x04":
+        return parse_xlsx(raw, default_qty=default_qty)
+    return parse_bom(_decode(raw), default_qty=default_qty)
 
 
 def parse_bom(text: str, default_qty: int = 1) -> list:
@@ -114,8 +202,15 @@ def quote_bom(rows: list, sources=None, workers: int = 6) -> dict:
                 continue
             if cur not in best or pk["total"] < best[cur]["total"]:
                 best[cur] = pk
+        resolved = next(({"sku": pk["sku"], "mpn": pk["mpn"], "brand": pk.get("brand"),
+                              "package": pk.get("package")} for pk in picks if pk.get("mpn")), None)
+        if resolved is None and picks:
+            p0 = picks[0]
+            resolved = {"sku": p0["sku"], "mpn": p0.get("mpn"), "brand": p0.get("brand"),
+                        "package": p0.get("package")}
         return {"line": r["line"], "ident": ident, "qty": qty, "refs": r.get("refs"),
-                "picks": picks, "best": best, "errors": out.get("errors", {})}
+                "picks": picks, "best": best, "resolved": resolved,
+                "candidates": out.get("candidates") or [], "errors": out.get("errors", {})}
 
     with ThreadPoolExecutor(max_workers=max(1, min(workers, len(rows) or 1))) as ex:
         done = list(ex.map(one, rows))
@@ -167,6 +262,24 @@ def _print_bom_human(result: dict) -> int:
     for row in table:
         print("  ".join(str(v).ljust(w) for v, w in zip(row, widths)).rstrip())
     print()
+    print("型号补全 / 提示：")
+    notes = False
+    for r in rows:
+        ident, res, cand = r["ident"], r.get("resolved"), r.get("candidates") or []
+        if not r["picks"] and cand:
+            notes = True
+            print(f"  ⚠ 第 {r['line']} 行 {ident} 未精确匹配，候选：")
+            for x in cand[:8]:
+                print(f"      {x.get('sku')}  {x.get('mpn') or ''}  ({x.get('brand') or ''})")
+            print(f"    提示：改用 C 号（如 {cand[0].get('sku')}）或完整型号+封装可精确报价。")
+        elif r["picks"] and res and res.get("mpn") \
+                and ident.upper() != str(res["mpn"]).upper():
+            notes = True
+            print(f"  第 {r['line']} 行 {ident} -> {res['mpn']}"
+                  f"  ({res.get('brand') or ''}, {res.get('package') or ''})")
+    if not notes:
+        print("  （每行均精确匹配，无补全提示）")
+    print()
     print("各供应商汇总（每行取该币种最低价的供应商）：")
     for s in result["summary"]["by_supplier"]:
         print(f"  {s['source']:6} {s['currency']:4}  {s['lines']} 行, {s['qty']} pcs, 合计 {s['total']:.2f} {s['currency']}")
@@ -179,13 +292,12 @@ def _print_bom_human(result: dict) -> int:
 def cmd_bom(args) -> int:
     """CLI 入口：bom <file|-或内联文本>。"""
     if args.file == "-":
-        text = sys.stdin.read()
+        rows = parse_bom(sys.stdin.read(), default_qty=args.default_qty)
     elif os.path.isfile(args.file):
         raw = open(args.file, "rb").read()
-        text = _decode(raw)
+        rows = rows_from_input(raw, default_qty=args.default_qty)
     else:
-        text = args.file                       # 内联文本（单料号或内联 BOM 文本）
-    rows = parse_bom(text, default_qty=args.default_qty)
+        rows = parse_bom(args.file, default_qty=args.default_qty)   # 内联文本
     if not rows:
         print("未解析到任何料号。支持 CSV/TSV，列名如: mpn/型号, qty/数量 [, refs/位号]", file=sys.stderr)
         return 2
