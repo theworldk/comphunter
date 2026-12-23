@@ -1,4 +1,4 @@
-﻿"""comphunter MCP Server（零依赖：JSON-RPC 2.0 over stdio，Content-Length 帧）。
+"""comphunter MCP Server（零依赖：JSON-RPC 2.0 over stdio，Content-Length 帧）。
 
 让任何支持 MCP 的 AI 客户端（如 Cursor、Claude Desktop 等）直接调用元器件检索与比价能力。
 
@@ -20,6 +20,7 @@ import traceback
 from concurrent.futures import ThreadPoolExecutor
 
 from . import __version__
+from . import store
 from .compare import DEFAULT_USD_CNY, compare
 from .search import by_params, search as search_all
 from .sources import SOURCES
@@ -56,6 +57,14 @@ def _run(fn, *a):
         return None, f"{type(e).__name__}: {e}"
     except Exception as e:                    # pragma: no cover - belt & braces
         return None, f"{type(e).__name__}: {e}"
+
+
+def _record(kind, query, extra=None):
+    """记录查询历史日志（尽力而为，MCP 协议流量只走 stdout，此处不影响）。"""
+    try:
+        store.record_history(kind, query, extra or {})
+    except Exception:
+        pass
 
 
 # ---------------- tool implementations ----------------
@@ -114,6 +123,7 @@ def _tool_search(params: dict) -> dict:
         return {"error": "keyword 必填"}
     limit = min(int(params.get("limit", 10)), 50)
     source = params.get("source", "lceda")
+    _record("search", keyword, {"source": source, "limit": limit})
     out = search_all(keyword, sources=[source], limit=limit)
     return {"query": keyword, "source": source, "total": len(out["records"]),
             "records": out["records"], "errors": out["errors"]}
@@ -124,6 +134,7 @@ def _tool_part(params: dict) -> dict:
     if not ident:
         return {"error": "id 必填（C 号或型号）"}
     qtys = [int(q) for q in re.split(r"[,\s]+", str(params.get("qty", "")).strip()) if q]
+    _record("part", ident, {"qty": params.get("qty", "")})
     records, errors = _resolve_part(ident)
     if qtys:
         for r in records:
@@ -137,6 +148,8 @@ def _tool_compare(params: dict) -> dict:
     if not ident:
         return {"error": "id 必填"}
     qtys = [int(q) for q in re.split(r"[,\s]+", str(params.get("qty", "1,10,100,1000")).strip()) if q]
+    _record("compare", ident, {"qty": ",".join(str(q) for q in qtys),
+                               "force_cny": bool(params.get("force_cny", False))})
     force_cny = bool(params.get("force_cny", False))
     rate = params.get("rate")
     try:
@@ -167,6 +180,7 @@ def _tool_params(params: dict) -> dict:
     if not keyword:
         return {"error": "keyword 必填"}
     limit = min(int(params.get("limit", 8)), 30)
+    _record("params", keyword, {"require": require, "limit": limit})
     return by_params(keyword, conds, limit=limit)
 
 
@@ -175,6 +189,7 @@ def _tool_datasheet(params: dict) -> dict:
     if not ident:
         return {"error": "id 必填（C号/型号/URL）"}
     out_dir = params.get("out", "datasheets")
+    _record("datasheet", ident)
     from .sources.common import http
     if re.match(r"https?://", ident):
         urls = [ident]
@@ -212,6 +227,68 @@ def _tool_check(params: dict) -> dict:
         res, e = _run(getattr(SOURCES[s], op), arg)
         rows.append({"source": s, "ok": bool(res) and not e, "detail": (str(e) if e else "ok")})
     return {"rows": rows, "all_ok": all(r["ok"] for r in rows)}
+
+
+# ---------------- favorites / history ----------------
+def _tool_favorite_add(params: dict) -> dict:
+    ident = str(params.get("id", params.get("ident", ""))).strip()
+    if not ident:
+        return {"error": "id 必填（C 号或型号）"}
+    note = str(params.get("note") or "")
+    records, errors = [], {}
+    try:
+        records, errors = _resolve_part(ident)          # 尽力抓当前价格/链接
+    except Exception as e:
+        errors = {"resolve": str(e)}
+    res = store.add_favorite(ident, note=note, snapshot={"records": records})
+    return {"created": res["created"], "favorite": res["entry"], "errors": errors}
+
+
+def _tool_favorite_list(params: dict) -> dict:
+    return {"favorites": store.list_favorites()}
+
+
+def _tool_favorite_remove(params: dict) -> dict:
+    ident = str(params.get("id", "")).strip()
+    if not ident:
+        return {"error": "id 必填"}
+    return {"id": ident, "removed": store.remove_favorite(ident)}
+
+
+def _tool_favorite_prices(params: dict) -> dict:
+    ids = params.get("ids")
+    if isinstance(ids, str):
+        ids = [x.strip() for x in re.split(r"[,\s]+", ids) if x.strip()]
+    wanted = {x.strip().upper() for x in (ids or [])} if ids else None
+    qtys = [int(q) for q in re.split(r"[,\s]+", str(params.get("qty", "")).strip()) if q] or [1]
+    favs = [f for f in store.list_favorites()
+            if not wanted or f["id"] in wanted]
+    if not favs:
+        return {"error": "无收藏", "qtys": qtys, "rows": []}
+    rows = []
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        futs = {ex.submit(_resolve_part, f["id"]): f for f in favs}
+        for f, fav in futs.items():
+            try:
+                records, errors = f.result()
+            except Exception as e:
+                records, errors = [], {"resolve": str(e)}
+            store.add_favorite(fav["id"], snapshot={"records": records})
+            if qtys:
+                for r in records:
+                    r["at_qty"] = [at_qty(r, q) for q in qtys]
+            rows.append({"favorite": store.get_favorite(fav["id"]),
+                         "records": records, "errors": errors})
+    return {"qtys": qtys, "rows": rows}
+
+
+def _tool_history(params: dict) -> dict:
+    limit = min(int(params.get("limit", 20) or 20), 200)
+    kinds = params.get("kinds")
+    if isinstance(kinds, str):
+        kinds = [k.strip() for k in re.split(r"[,\s]+", kinds) if k.strip()]
+    return {"entries": store.list_history(limit, kinds),
+            "counts": store.history_count_by_kind()}
 
 
 # ---------------- MCP plumbing ----------------
@@ -254,6 +331,30 @@ TOOLS = [
     {"name": "check_sources",
      "description": "各数据源健康检查，返回每个源是否可用。",
      "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "favorite_add",
+     "description": "收藏一个元器件（C 号或型号），自动抓取当前价格/库存/购买链接快照并可加备注，下次购买可直接 favorite_prices / favorite_list 快速查价。",
+     "inputSchema": {"type": "object", "properties": {
+         "id": {"type": "string", "description": "C 编号或型号，如 C8734 或 STM32F103C8T6"},
+         "note": {"type": "string", "description": "备注，如 主力MCU"}},
+         "required": ["id"]}},
+    {"name": "favorite_list",
+     "description": "列出全部收藏（含价格快照与直达购买链接），按收藏时间倒序。",
+     "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "favorite_remove",
+     "description": "取消收藏一个元器件。",
+     "inputSchema": {"type": "object", "properties": {
+         "id": {"type": "string", "description": "要取消收藏的 C 号或型号"}},
+         "required": ["id"]}},
+    {"name": "favorite_prices",
+     "description": "刷新全部收藏（或指定 ids）的实时价格/库存与购买链接，同时更新收藏快照；带 qty 可给出对应采购量单价。",
+     "inputSchema": {"type": "object", "properties": {
+         "ids": {"type": "array", "items": {"type": "string"}, "description": "可选：只刷新这些收藏"},
+         "qty": {"type": "string", "default": "1", "description": "采购数量档位，如 1,100,1000"}}}},
+    {"name": "history",
+     "description": "查看查询历史日志（search/part/compare/params/datasheet/bom 自动记录），可按类型过滤，方便复用之前的检索条件；也返回按类型统计。",
+     "inputSchema": {"type": "object", "properties": {
+         "limit": {"type": "integer", "default": 20},
+         "kinds": {"type": "array", "items": {"type": "string"}, "description": "如 ['search','part']"}}}},
 ]
 
 
@@ -265,7 +366,10 @@ def _handle(method: str, params: dict) -> dict:
         args = params.get("arguments") or {}
         fn = {"search_components": _tool_search, "get_component": _tool_part,
               "compare_prices": _tool_compare, "search_by_params": _tool_params,
-              "get_datasheet": _tool_datasheet, "check_sources": _tool_check}.get(name)
+              "get_datasheet": _tool_datasheet, "check_sources": _tool_check,
+              "favorite_add": _tool_favorite_add, "favorite_list": _tool_favorite_list,
+              "favorite_remove": _tool_favorite_remove, "favorite_prices": _tool_favorite_prices,
+              "history": _tool_history}.get(name)
         if not fn:
             return {"content": [{"type": "text", "text": f"未知工具: {name}"}], "isError": True}
         try:

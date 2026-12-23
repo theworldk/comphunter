@@ -14,6 +14,8 @@ py -m comphunter compare <C号|型号> [--qty 1,10,100,1000] [--force-cny] [--ra
 py -m comphunter params  <型号/关键词> --require "CPU Core=Cortex-M3" "Number of I/O>=30" "封装=LQFP-48"
 py -m comphunter datasheet <C号|型号|PDF URL> [-o 输出目录]
 py -m comphunter bom     <BOM文件|-|内联文本> [--sources ...] [--default-qty N]
+py -m comphunter favorite <add|rm|list|show> [id] [--note 备注] [--qty 1,100,1000]
+py -m comphunter history [--limit 20] [--kind search,part] [--clear]
 py -m comphunter webui   [--port 8765] [--no-browser]
 py -m comphunter check
 ```
@@ -42,6 +44,8 @@ Windows 也可以直接用 `bin\comphunter.cmd`。输出为 UTF-8，中文正常
 | 数据手册 | `datasheet` 下载 PDF 到本地，再读文件 |
 | BOM 批量报价（整单多料号）| `bom`：CSV/TSV/内联文本/文件/stdin，逐行多源取价 + 供应商汇总，`--json` 结构化输出 |
 | 图形化界面 | `webui`：浏览器 Tab（检索/查询/比价/参数/BOM），购买链接可点击 |
+| 收藏常用料号 | `favorite add <C号|型号> --note 备注`；`favorite show --qty 1,1000` 并发刷新实时价 |
+| 复用检索/查价条件 | `history`：search/part/compare/params/datasheet/bom 自动记日志，`--kind` 过滤、`--clear` 清空 |
 
 ### params 中文参数名
 
@@ -67,6 +71,22 @@ py -m comphunter bom boms\清单.csv --json                         # 文件+JSO
 ```
 
 输出：每行跨源报价（`picks`，含 `unit/total/buy/url`），`best` 为**分币种**最低价，`summary.by_supplier` 为各供应商合计、`summary.by_currency_best` 为分币种最优组合总额。同样遵循硬性规则——只报真实抓取结果，CNY/USD 不混比。
+
+### 收藏与查询历史
+
+数据存在 `~/.comphunter`（`favorites.json` 收藏 + `history.jsonl` 历史日志，追加式写入），可用环境变量 `COMPHUNTER_DATA_DIR` 改目录。所有读写失败都静默降级，绝不影响检索主流程。
+
+```bash
+py -m comphunter favorite add C8734 --note 主力MCU   # 收藏并自动抓当前价格/库存/购买链接快照
+py -m comphunter favorite add STM32F030F4P6TR        # 收藏型号也可以（自动解析 C 号）
+py -m comphunter favorite list                       # 表格：ID/型号/品牌/封装/参考价/币种/库存/备注 + 购买链接
+py -m comphunter favorite show --qty 1,100,1000      # 并发刷新全部收藏的实时价格，顺便更新快照
+py -m comphunter favorite rm C8734                   # 取消收藏
+py -m comphunter history                             # 最近 20 条查询日志（search/part/compare/params/datasheet/bom 自动记录）
+py -m comphunter history --kind search,part --limit 50  # 只看检索/查价；--clear 清空
+```
+
+用途：用户说“上次买过的那个料”或“我常备的料涨价没”，先 `history` / `favorite list` 找 id，再 `favorite show` 或 `part` 拿实时价，不要凭记忆猜。
 
 ### Web UI
 
@@ -99,4 +119,4 @@ py -m comphunter bom boms\清单.csv --json                         # 文件+JSO
 - `SchemaError`：上游接口改版。如实上报，不要用猜的数字硬凑。
 - `check` 任一源失败会非零退出；结果可疑时先跑 `check`。
 - 这些是非官方接口，仅供低频率交互使用；**不要循环抓取成千上万个料号**，注意限速与对方站点条款。
-- MCP 方式：`py -m comphunter mcp`（stdio JSON-RPC），工具为 search_components / get_component / compare_prices / search_by_params / get_datasheet / check_sources。
+- MCP 方式：`py -m comphunter mcp`（stdio JSON-RPC）。检索/查价类工具自动写日志；共 11 个工具：search_components / get_component / compare_prices / search_by_params / get_datasheet / check_sources / favorite_add / favorite_list / favorite_remove / favorite_prices / history。

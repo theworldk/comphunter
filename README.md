@@ -23,8 +23,10 @@
 | 数据手册 | 自动解析并下载 PDF（支持直接传 URL） | `datasheet` |
 | BOM 批量报价 | CSV/TSV 文件、内联文本或 stdin 批量报价，按供应商汇总 | `bom` |
 | Web UI | 本地浏览器界面，五合一可视化操作 | `webui` |
+| 收藏常用料号 | 收藏并缓存价格快照+备注，`favorite show` 一键刷新实时价 | `favorite` |
+| 查询历史 | 检索/查价自动记日志，可过滤复用上次条件 | `history` |
 | 健康检查 | 每个数据源是否可用 | `check` |
-| AI 接入 | 6 个 MCP 工具供任意 MCP 客户端调用 | `mcp` |
+| AI 接入 | 11 个 MCP 工具供任意 MCP 客户端调用 | `mcp` |
 
 实拍样例（真实输出）：
 
@@ -113,6 +115,15 @@ py -m comphunter bom boms\清单.csv --json
 py -m comphunter webui                # 自动打开浏览器 http://127.0.0.1:8765
 py -m comphunter webui --port 9000 --no-browser
 
+# 收藏常用料号（自动抓价格快照 + 备注），下次购买快速查价
+py -m comphunter favorite add C8734 --note 主力MCU
+py -m comphunter favorite show --qty 1,100,1000   # 并发刷新全部收藏实时价
+py -m comphunter favorite list
+
+# 查询历史（检索/查价自动记录，方便复用上次条件）
+py -m comphunter history --limit 20
+py -m comphunter history --kind search,part
+
 # JSON 输出（供脚本/管道使用，所有子命令均支持）
 py -m comphunter part C8734 --json
 ```
@@ -143,7 +154,7 @@ Settings → MCP → Add server，类型选 `command`，命令同上。典型的
 }
 ```
 
-暴露的 6 个工具：
+暴露的 11 个工具（检索/查价类工具会自动记录到查询历史）：
 
 | 工具 | 作用 |
 | --- | --- |
@@ -153,6 +164,11 @@ Settings → MCP → Add server，类型选 `command`，命令同上。典型的
 | `search_by_params` | 按结构化参数筛选选型 |
 | `get_datasheet` | 下载数据手册 PDF |
 | `check_sources` | 各数据源健康检查 |
+| `favorite_add` | 收藏元器件（C 号或型号），自动抓价格/库存/购买链接快照 + 备注 |
+| `favorite_list` | 列出全部收藏（含快照与购买链接）|
+| `favorite_remove` | 取消收藏 |
+| `favorite_prices` | 刷新收藏的实时价格/库存（可指定 ids、qty 档位）|
+| `history` | 查询历史日志（按 kind 过滤）+ 按类型统计 |
 
 协议健康检查：`py -m comphunter.mcp_server --check`。
 
@@ -229,7 +245,8 @@ py -m comphunter part STM32F103C8T6 --sources lceda,lcsc,jlc,mouser,digikey
         ┌──────────────────────────────┐
         │  comphunter 引擎（Python 标准库，零依赖）        │
         │  cli.py       命令行入口 + 人类可读表格/JSON      │
-        │  mcp_server.py MCP stdio 服务器（6 个工具）       │
+        │  mcp_server.py MCP stdio 服务器（11 个工具）      │
+        │  store.py     查询历史 + 收藏（~/.comphunter）     │
         │  webui.py     浏览器界面（stdlib HTTP + 5 个 API） │
         │  search.py    多源并发检索 + 参数筛选（中文别名）   │
         │  compare.py   同数量对齐 + 分币种最低价比对        │
@@ -252,7 +269,7 @@ outputs/comphunter/
 ├── bin/                      # Windows 启动脚本（comphunter / comphunter-mcp）
 ├── comphunter/               # Python 包
 │   ├── __init__.py  __main__.py
-│   ├── cli.py  search.py  compare.py  bom.py
+│   ├── cli.py  search.py  compare.py  bom.py  store.py
 │   ├── mcp_server.py  webui.py
 │   └── sources/  common.py lceda.py lcsc.py jlc.py mouser.py digikey.py
 └── datasheets/               # datasheet 命令的下载输出
@@ -265,7 +282,8 @@ outputs/comphunter/
 - [x] **v0.1 MVP**：三源免 key 检索/价格/库存/参数筛选/比价/数据手册 + CLI + MCP + Skill
 - [ ] 官方 API 适配：立创商城开放平台、Mouser/DigiKey 完整配 key 流程（已留接口）
 - [x] BOM 批量：CSV/TSV/内联文本批量报价 + 供应商汇总（`bom`）
-- [ ] 本地缓存持久化 + 汇率实时获取（当前 TTL 缓存，汇率默认 7.2 可配 `COMPHUNTER_USD_CNY`）
+- [x] 收藏与查询历史：常用料号收藏、一键刷新实时价、检索日志复用（`favorite` / `history`，数据存 `~/.comphunter`）
+- [ ] 汇率实时获取（当前 TTL 缓存，汇率默认 7.2 可配 `COMPHUNTER_USD_CNY`）
 - [x] Web UI：图形化选型与比价（`webui`）
 - [ ] 价格历史曲线：跟踪涨跌，缺货预警
 - [ ] 更多中国商城：华秋商城、得捷中国、贸泽中国

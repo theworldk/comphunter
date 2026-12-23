@@ -1,4 +1,4 @@
-﻿"""comphunter CLI：search / part / compare / params / datasheet / bom / webui / mcp / check。"""
+"""comphunter CLI：search / part / compare / params / datasheet / bom / favorite / history / webui / mcp / check。"""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 from . import __version__
+from . import store
 from .sources import SOURCES
 from .compare import DEFAULT_USD_CNY, compare
 from .search import ALL, by_params, search as search_all
@@ -36,6 +37,14 @@ def _run(fn, *a):
         return fn(*a), None
     except (NotConfigured, SourceError, ValueError) as e:
         return None, _err(e)
+
+
+def _record(kind, query, extra=None):
+    """记录查询历史日志（尽力而为，绝不中断主流程）。"""
+    try:
+        store.record_history(kind, query, extra or {})
+    except Exception:
+        pass
 
 
 # ---------------- part ----------------
@@ -107,6 +116,7 @@ def resolve_part(ident: str, sources=None, qtys=None) -> dict:
 
 
 def cmd_part(args) -> int:
+    _record("part", ", ".join(args.ids), {"qty": args.qty})
     qtys = [int(q) for q in args.qty.split(",") if q.strip()]
     results = [resolve_part(i, args.sources.split(",") if args.sources else None, qtys)
                for i in args.ids]
@@ -149,6 +159,8 @@ def _print_part_human(out) -> int:
 # ---------------- compare ----------------
 def cmd_compare(args) -> int:
     ident = args.ids[0]
+    _record("compare", ident, {"qty": args.qty,
+                               "force_cny": bool(getattr(args, "force_cny", False))})
     qtys = [int(q) for q in args.qty.split(",") if q.strip()] or [1, 10, 100, 1000]
     # collect records for this identifier from all configured sources
     out = resolve_part(ident, args.sources.split(",") if args.sources else None, [])
@@ -190,6 +202,7 @@ def cmd_compare(args) -> int:
 
 # ---------------- search ----------------
 def cmd_search(args) -> int:
+    _record("search", args.keyword, {"source": args.source, "limit": args.limit})
     out = search_all(args.keyword, sources=[args.source], limit=args.limit)
     if args.json:
         json.dump(out, sys.stdout, ensure_ascii=False, indent=1)
@@ -209,6 +222,7 @@ def cmd_search(args) -> int:
 
 # ---------------- params ----------------
 def cmd_params(args) -> int:
+    _record("params", args.keyword, {"require": args.require, "limit": args.limit})
     params = {}
     for kv in args.require:
         m = re.match(r"^\s*([^=><]+?)\s*(>=|<=|=|>|<)\s*(.+?)\s*$", kv)
@@ -243,6 +257,7 @@ def cmd_params(args) -> int:
 # ---------------- datasheet ----------------
 def cmd_datasheet(args) -> int:
     ident = args.id
+    _record("datasheet", ident)
     if re.match(r"https?://", ident):
         urls = [ident]
     else:
@@ -319,7 +334,136 @@ def cmd_check(args) -> int:
 
 def _cmd_bom(args) -> int:
     from .bom import cmd_bom
+    _record("bom", args.file)
     return cmd_bom(args)
+
+def _fav_price_str(e):
+    if e.get("price1") is None:
+        return "-"
+    return f"{e['price1']}"
+
+
+def cmd_fav_add(args) -> int:
+    snapshot = None
+    try:
+        snapshot = resolve_part(args.id, None, [])     # 尽力抓一次当前价格/链接
+    except Exception:
+        snapshot = None
+    res = store.add_favorite(args.id, note=args.note or "", snapshot=snapshot)
+    e = res["entry"]
+    print(f"{'♥ 已收藏' if res['created'] else '↻ 已更新收藏'} {e['id']} {e['mpn'] or ''}")
+    if e.get("url"):
+        print(f"    当前: {_fav_price_str(e)}  库存={e.get('stock')}  {e['url']}")
+    else:
+        print("    （未取到实时价格，可稍后用 `favorite show` 刷新）")
+    if e.get("note"):
+        print(f"    备注: {e['note']}")
+    return 0
+
+
+def cmd_fav_rm(args) -> int:
+    ok = store.remove_favorite(args.id)
+    print(f"已删除 {args.id}" if ok else f"收藏中不存在 {args.id}")
+    return 0 if ok else 1
+
+
+def cmd_fav_list(args) -> int:
+    favs = store.list_favorites()
+    if args.json:
+        json.dump(favs, sys.stdout, ensure_ascii=False, indent=1)
+        print()
+        return 0
+    if not favs:
+        print("（暂无收藏。可用 `comphunter favorite add C8734 --note 主力MCU` 添加）")
+        return 0
+    rows = [["ID", "型号", "品牌", "封装", "参考单价", "币种", "库存", "备注"]]
+    for e in favs:
+        rows.append([e["id"], (e.get("mpn") or "")[:14], (e.get("brand") or "")[:10],
+                     (e.get("package") or "")[:12], _fav_price_str(e),
+                     e.get("currency") or "", str(e.get("stock") or ""),
+                     (e.get("note") or "")[:14]])
+    print(_table(rows))
+    for e in favs:
+        if e.get("url"):
+            print(f"  购买 {e['id']}: {e['url']}")
+    print(f"共 {len(favs)} 项收藏。`favorite show` 刷新实时价格。")
+    return 0
+
+
+def cmd_fav_show(args) -> int:
+    qtys = [int(q) for q in (args.qty or "").split(",") if q.strip()] or [1]
+    favs = store.list_favorites()
+    if not favs:
+        print("（暂无收藏）")
+        return 0
+    results = []
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        futs = {ex.submit(resolve_part, e["id"], None, qtys): e for e in favs}
+        for f, e in futs.items():
+            try:
+                out = f.result()
+            except Exception:
+                out = None
+            store.add_favorite(e["id"], snapshot=out)    # 顺手刷新收藏快照
+            results.append((e, out))
+    if args.json:
+        payload = [{"favorite": e, "query": e["id"],
+                    "records": (out or {}).get("records", []) if out else [],
+                    "errors": (out or {}).get("errors", {}) if out else {}}
+                   for e, out in results]
+        json.dump(payload, sys.stdout, ensure_ascii=False, indent=1)
+        print()
+        return 0
+    for e, out in results:
+        print(f"# {e['id']} {e.get('mpn') or ''}  {e.get('note') or ''}")
+        if not out or not out.get("records"):
+            print("    （未取到价格）")
+            continue
+        for r in out["records"]:
+            pb = ", ".join(f"{b['qty']}@{b['price']}" for b in (r.get("price_breaks") or [])[:4])
+            aq = ""
+            if r.get("at_qty"):
+                aq = "  采购价: " + ", ".join(
+                    f"{a['qty']}个={a['unit']}{a['currency']}" for a in r["at_qty"])
+            print(f"    [{r['source']}] {r['sku']} {r['mpn'] or ''}  库存={r.get('stock')} "
+                  f"币种={r.get('currency')} {r.get('tax') or ''}"
+                  + (f"  阶梯价: {pb}" if pb else "") + aq)
+            print(f"    购买: {r.get('url')}")
+        for name, err in (out.get("errors") or {}).items():
+            msg = err.get("message") if isinstance(err, dict) else err
+            print(f"    [{name}] 错误: {msg}", file=sys.stderr)
+    return 0
+
+
+def cmd_history(args) -> int:
+    if args.clear:
+        n = store.clear_history()
+        print(f"已清空 {n} 条历史（旧记录备份为 history.jsonl.bak）。")
+        return 0
+    kinds = [k.strip() for k in (args.kind or "").split(",") if k.strip()] or None
+    items = store.list_history(args.limit, kinds)
+    if args.json:
+        json.dump(items, sys.stdout, ensure_ascii=False, indent=1)
+        print()
+        return 0
+    if not items:
+        print("（暂无历史。search/part/compare/params/datasheet/bom 查询会自动记录）")
+        return 0
+    print("查询历史日志（最新在前，`history --clear` 可清空）:")
+    for e in items:
+        extra = e.get("extra") or {}
+        detail = f" ({extra.get('source')})" if e["kind"] == "search" and extra.get("source") else ""
+        print(f"  [{e['ts']}] {e['kind']:<10} {e['query']}{detail}")
+    by = store.history_count_by_kind()
+    if by:
+        print("按类型统计: " + ", ".join(f"{k}={v}" for k, v in sorted(by.items())))
+    return 0
+
+
+def cmd_favorite(args) -> int:
+    return {"add": cmd_fav_add, "rm": cmd_fav_rm, "list": cmd_fav_list,
+            "show": cmd_fav_show}[args.fav_cmd](args)
+
 
 def _cmd_webui(args) -> int:
     """启动本地 Web UI（惰性导入，避免与 cli 循环依赖）。"""
@@ -391,8 +535,24 @@ def main(argv=None) -> int:
 
     ck = sub.add_parser("check", help="各数据源健康检查")
 
+    fav = sub.add_parser("favorite", help="收藏元器件，方便下次购买快速查价/直达链接")
+    favsub = fav.add_subparsers(dest="fav_cmd", required=True)
+    fa = favsub.add_parser("add", help="收藏一个料号（自动抓当前价格/链接）")
+    fa.add_argument("id", help="C 编号或型号，如 C8734")
+    fa.add_argument("--note", default="", help="备注，如 '主力MCU'")
+    fr = favsub.add_parser("rm", help="取消收藏")
+    fr.add_argument("id")
+    fl = favsub.add_parser("list", help="列出收藏（含价格快照与购买链接）")
+    fs = favsub.add_parser("show", help="刷新并显示全部收藏的实时价格")
+    fs.add_argument("--qty", default="1", help="采购数量档位，如 1,100,1000")
+
+    h = sub.add_parser("history", help="查询历史日志（自动记录每次检索/查价）")
+    h.add_argument("--limit", type=int, default=20)
+    h.add_argument("--kind", default="", help="按类型过滤，如 search,part,compare")
+    h.add_argument("--clear", action="store_true", help="清空历史")
+
     # 每个子命令都支持 --json（放在子命令前或后均可），默认不污染命名空间
-    for _p in (s, p, c, pr, d, m, b, w, ck):
+    for _p in (s, p, c, pr, d, m, b, w, ck, fav, fa, fr, fl, fs, h):
         _p.add_argument("--json", action="store_true", default=argparse.SUPPRESS,
                         help=argparse.SUPPRESS)
 
@@ -400,7 +560,8 @@ def main(argv=None) -> int:
     args.json = getattr(args, "json", False)
     return {"search": cmd_search, "part": cmd_part, "compare": cmd_compare,
             "params": cmd_params, "datasheet": cmd_datasheet, "mcp": _cmd_mcp,
-            "bom": _cmd_bom, "webui": _cmd_webui, "check": cmd_check}[args.cmd](args)
+            "bom": _cmd_bom, "webui": _cmd_webui, "check": cmd_check,
+            "favorite": cmd_favorite, "history": cmd_history}[args.cmd](args)
 
 
 
